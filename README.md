@@ -84,6 +84,31 @@ Use `--proposal` with `dual-leaf`, `dual-leaf-0x03`, `dual-leaf-0x07`, `hashcove
 `hashcover-hybrid`, or `hashcover-musig2`, and add `--truc` for zero-fee v3 commitments with P2A
 anchors.
 
+## Single-Transaction (External) Funding
+
+A channel can be funded directly by a wallet outside the node: the funding transaction spends
+the outside wallet's coins straight into the channel output, with no intermediate payment to the
+node's own wallet. Like LND's PSBT funding flow, commitments are signed before the funding
+transaction is:
+
+```sh
+python3 -m pqln.cli --control 39736 openext <peer node_id> <funding_sat> [close_to_spk_hex]
+# -> {channel_id, funding_address, funding_spk, funding_sat, timeout_s}; nothing is signed yet
+# build an UNSIGNED transaction paying exactly funding_sat to funding_address (witness inputs only)
+python3 -m pqln.cli --control 39736 fundext <channel_id> <unsigned_tx_hex>
+# -> {funding_txid, funding_vout}: both commitments are signed for that txid
+# now sign the funding transaction in the outside wallet and broadcast it; the node watches for it
+```
+
+- `fundext` must arrive within `timeout_s` (540 s; the peer waits 600 s for `funding_created`).
+- The transaction must pay `funding_sat` to the funding output exactly once and spend only witness
+  outputs (segwit, Taproot, P2MR), so signing cannot change its txid. A refused transaction leaves
+  the channel `ABANDONED`; nothing was signed.
+- The node never broadcasts an external funding transaction.
+- Optional `close_to`: a witness scriptPubKey (hex) that this channel's cooperative close, sweeps
+  and splice-outs pay instead of the node's wallet, so coins can return to the funding wallet.
+- Test: `python3 tests/e2e_external_funding_regtest.py`.
+
 ## Measured Sizes (All Verified Live on SHRINCSnet, Depth-8 SHRINCS)
 
 | Transaction | Dual-Leaf `0x01` | Dual-Leaf `0x03` | Dual-Leaf `0x07` | Hashcover `0xc0` | HC + secp256k1 | HC + MuSig2 |

@@ -82,6 +82,9 @@ class Peer:
             log.info("peer %s disconnected", self.node_id)
 
 
+EXT_FUNDING_TIMEOUT = 540  # s; the peer waits 600 s for funding_created
+
+
 class ChannelRuntime:
     """A channel's persisted state, keys, and the worker that runs its flows."""
 
@@ -94,6 +97,10 @@ class ChannelRuntime:
         self.deferred = []
         self.tick_pending = False
         self.path = os.path.join(node.datadir, "channels", d["channel_id"] + ".json")
+        # External funding (openext/fundext): the caller supplies the funding transaction.
+        self.ext_request = None   # resolved with the funding address once the peer accepted
+        self.ext_tx = None        # resolved by fundext with the unsigned funding transaction
+        self.open_future = None
 
     @property
     def rpc(self):
@@ -250,7 +257,51 @@ class ChannelRuntime:
         self.save()
         return pub
 
-    async def cmd_open(self, funding_sat):
+    async def await_external_funding(self, spk, address, funding_sat):
+        """openext: publish the funding output, then wait for fundext's unsigned transaction.
+
+        The transaction must pay exactly funding_sat to the funding output once, and spend only
+        witness (segwit, Taproot or P2MR) outputs, so its txid cannot change when it is signed."""
+        d = self.d
+        loop = asyncio.get_running_loop()
+        self.ext_tx = loop.create_future()
+        d["funding_source"] = "external"
+        self.save()
+        self.ext_request.set_result({
+            "channel_id": d["channel_id"], "funding_address": address, "funding_spk": spk.hex(),
+            "funding_sat": funding_sat, "timeout_s": EXT_FUNDING_TIMEOUT,
+        })
+        try:
+            unsigned = await asyncio.wait_for(self.ext_tx, EXT_FUNDING_TIMEOUT)
+        except asyncio.TimeoutError:
+            d["state"] = "ABANDONED"
+            self.save()
+            raise ProtocolError(f"no funding transaction within {EXT_FUNDING_TIMEOUT} s; channel abandoned")
+        try:
+            return self.check_external_funding(unsigned, spk, address, funding_sat)
+        except Exception:
+            d["state"] = "ABANDONED"  # the peer gave up on funding_created; nothing was signed
+            self.save()
+            raise
+
+    def check_external_funding(self, unsigned, spk, address, funding_sat):
+        tx = tx_from_hex(unsigned)
+        hits = [i for i, o in enumerate(tx.vout) if bytes(o.scriptPubKey) == spk]
+        if len(hits) != 1 or tx.vout[hits[0]].nValue != funding_sat:
+            raise ProtocolError(f"funding tx must pay exactly {funding_sat} sat to {address} once")
+        if not tx.vin:
+            raise ProtocolError("funding tx has no inputs")
+        for txin in tx.vin:
+            prev = self.rpc.gettxout(f"{txin.prevout.hash:064x}", txin.prevout.n, True)
+            if prev is None:
+                raise ProtocolError(f"funding input {txin.prevout.hash:064x}:{txin.prevout.n} is unknown or spent")
+            prog = bytes.fromhex(prev["scriptPubKey"]["hex"])
+            if not (4 <= len(prog) <= 42 and (prog[0] == 0 or 0x51 <= prog[0] <= 0x60) and prog[1] == len(prog) - 2):
+                raise ProtocolError("funding inputs must spend witness outputs (the txid must not change when signed)")
+        self.d.update(funding_txid=tx.txid_hex, funding_vout=hits[0], funding_unsigned=unsigned)
+        return hits[0], unsigned
+
+    async def cmd_open(self, funding_sat, external=False):
         d = self.d
         proposal = d.get("proposal", "dual-leaf")
         await self.load_keys()
@@ -271,8 +322,10 @@ class ChannelRuntime:
 
         spk = bytes(self.ch.funding_info().scriptPubKey)
         address = self.rpc.decodescript(spk.hex())["address"]
-        pqw = self.node.pq_wallet if self.node.pq_funding else None
-        if pqw:
+        pqw = self.node.pq_wallet if self.node.pq_funding and not external else None
+        if external:
+            vout, unsigned = await self.await_external_funding(spk, address, funding_sat)
+        elif pqw:
             ftx, fspent = pqw.fund([CTxOut(funding_sat, spk)], d["feerate"])
             unsigned = ftx.serialize().hex()
             d.update(funding_txid=ftx.txid_hex, funding_vout=0, funding_unsigned=unsigned, funding_source="p2mr",
@@ -307,6 +360,11 @@ class ChannelRuntime:
         d["state"] = "AWAITING_FUNDING"
         self.save()
 
+        if external:
+            # Commitments are signed both ways, so the caller may now sign and broadcast the funding tx.
+            log.info("funding %s:%d: commitments signed; waiting for the caller to broadcast it", d["funding_txid"], vout)
+            return {"channel_id": d["channel_id"], "funding_txid": d["funding_txid"], "funding_vout": vout,
+                    "funding_address": address, "broadcast": "by the caller: sign and broadcast the funding tx now"}
         if pqw:
             stx = await asyncio.to_thread(pqw.sign, ftx, fspent)
             assert stx.txid_hex == d["funding_txid"]
@@ -544,6 +602,8 @@ class ChannelRuntime:
 
     # ---------------------------------------------------------------- closing
     def wallet_spk(self):
+        if self.d.get("close_to"):  # set by openext: closes, sweeps and splice-outs pay here
+            return self.d["close_to"]
         if self.node.pq_funding:
             return self.node.pq_wallet.spk.hex()
         addr = self.rpc.getnewaddress("", "bech32m")
@@ -1289,6 +1349,40 @@ class Node:
             self.channels[cid] = rt
             asyncio.get_running_loop().create_task(rt.worker())
             return await rt.command("open", int(funding_sat))
+        if method == "openext":
+            # Single-transaction funding, step 1: negotiate, return the funding address; nothing is signed.
+            peer_id, funding_sat = params[0], int(params[1])
+            close_to = params[2] if len(params) > 2 and params[2] else None
+            if close_to:
+                spk = bytes.fromhex(close_to)
+                if not (4 <= len(spk) <= 42 and (spk[0] == 0 or 0x51 <= spk[0] <= 0x60) and spk[1] == len(spk) - 2):
+                    raise ProtocolError("close_to must be a witness-program scriptPubKey (hex)")
+            if peer_id not in self.peers:
+                raise ProtocolError("peer not connected")
+            cid = secrets.token_hex(32)
+            rt = ChannelRuntime(self, {"channel_id": cid, "peer_id": peer_id, "is_opener": True,
+                                       "proposal": self.proposal, "truc": self.truc,
+                                       "chan_index": self.next_index(), "state": "OPENING",
+                                       "funding_sat": funding_sat, "feerate": self.feerate,
+                                       "dust_limit": DUST_LIMIT, "remote_delay": self.delay,
+                                       **({"close_to": close_to} if close_to else {})})
+            self.channels[cid] = rt
+            loop = asyncio.get_running_loop()
+            loop.create_task(rt.worker())
+            rt.ext_request = loop.create_future()
+            rt.open_future = rt.command("open", funding_sat, True)
+            await asyncio.wait({rt.ext_request, rt.open_future}, return_when=asyncio.FIRST_COMPLETED)
+            if not rt.ext_request.done():
+                rt.open_future.result()  # raises the negotiation error
+            return rt.ext_request.result()
+        if method == "fundext":
+            # Step 2: the unsigned funding tx; returns once both commitments are signed. Then broadcast it.
+            cid, unsigned = params
+            rt = self.channels.get(cid)
+            if rt is None or rt.ext_tx is None or rt.ext_tx.done():
+                raise ProtocolError("no channel waiting for an external funding transaction with that id")
+            rt.ext_tx.set_result(unsigned)
+            return await rt.open_future
         if method == "pqaddress":
             return {"address": self.pq_wallet.address(), "balance_sat": self.pq_wallet.balance(),
                     "funding_from_it": self.pq_funding, "shrincs_counter": self.pq_wallet.shrincs.next}
