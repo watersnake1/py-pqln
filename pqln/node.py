@@ -25,6 +25,7 @@ from .fw import (
     KEY_TYPE_HYBRID_SECP256K1,
     KEY_TYPE_SHRINCS,
     SIGHASH_ALL,
+    CScript,
     CTxOut,
     tx_from_hex,
 )
@@ -44,6 +45,17 @@ class ProtocolError(Exception):
 
 def sha256(b):
     return hashlib.sha256(b).digest()
+
+
+def _witness_spk(spk_hex, what):
+    """A witness-program scriptPubKey from hex (any version), or ProtocolError."""
+    try:
+        spk = bytes.fromhex(spk_hex)
+    except (TypeError, ValueError):
+        raise ProtocolError(f"{what} must be a scriptPubKey in hex") from None
+    if not (4 <= len(spk) <= 42 and (spk[0] == 0 or 0x51 <= spk[0] <= 0x60) and spk[1] == len(spk) - 2):
+        raise ProtocolError(f"{what} must be a witness-program scriptPubKey (hex)")
+    return spk
 
 
 class Peer:
@@ -1354,9 +1366,7 @@ class Node:
             peer_id, funding_sat = params[0], int(params[1])
             close_to = params[2] if len(params) > 2 and params[2] else None
             if close_to:
-                spk = bytes.fromhex(close_to)
-                if not (4 <= len(spk) <= 42 and (spk[0] == 0 or 0x51 <= spk[0] <= 0x60) and spk[1] == len(spk) - 2):
-                    raise ProtocolError("close_to must be a witness-program scriptPubKey (hex)")
+                _witness_spk(close_to, "close_to")
             if peer_id not in self.peers:
                 raise ProtocolError("peer not connected")
             cid = secrets.token_hex(32)
@@ -1383,6 +1393,41 @@ class Node:
                 raise ProtocolError("no channel waiting for an external funding transaction with that id")
             rt.ext_tx.set_result(unsigned)
             return await rt.open_future
+        if method == "setcloseto":
+            # Where this side's share of a later close (cooperative or forced) and its sweeps go:
+            # setcloseto <channel_id> [<scriptPubKey hex>]  (none: back to the node's own wallet)
+            rt = self._channel(params[0])
+            spk_hex = params[1] if len(params) > 1 else ""
+            if rt.d["state"] in ("SHUTDOWN", "CLOSING", "CLOSED", "ABANDONED"):
+                raise ProtocolError(f"channel is {rt.d['state']}: its closing outputs are already fixed")
+            if spk_hex:
+                _witness_spk(spk_hex, "close_to")
+                rt.d["close_to"] = spk_hex
+            else:
+                rt.d.pop("close_to", None)
+            rt.save()
+            return {"channel_id": rt.d["channel_id"], "close_to": rt.d.get("close_to")}
+        if method == "withdraw":
+            # Pay from the node's own P2MR wallet: withdraw <scriptPubKey hex> [<sat>|all] [<feerate sat/vB>]
+            spk = _witness_spk(params[0], "destination")
+            amount = str(params[1]) if len(params) > 1 else "all"
+            feerate = int(params[2]) if len(params) > 2 else self.feerate
+            w = self.pq_wallet
+            if amount == "all":
+                tx, spent = await asyncio.to_thread(w.sweep_all, spk, feerate)
+            else:
+                tx, spent = await asyncio.to_thread(w.fund, [CTxOut(int(amount), CScript(spk))], feerate)
+            coins = {(f"{i.prevout.hash:064x}", i.prevout.n) for i in tx.vin}
+            try:
+                await asyncio.to_thread(w.sign, tx, spent)
+                txid = self.rpc.sendrawtransaction(tx.serialize().hex())
+            except Exception:
+                w.reserved -= coins  # nothing was broadcast: the coins are free again
+                raise
+            log.info("withdrew %s from the P2MR wallet in %s", amount, txid)
+            return {"txid": txid, "sat": sum(o.nValue for o in tx.vout if bytes(o.scriptPubKey) == spk),
+                    "fee_sat": sum(o.nValue for o in spent) - sum(o.nValue for o in tx.vout),
+                    "vsize": tx.get_vsize(), "inputs": len(tx.vin)}
         if method == "pqaddress":
             return {"address": self.pq_wallet.address(), "balance_sat": self.pq_wallet.balance(),
                     "funding_from_it": self.pq_funding, "shrincs_counter": self.pq_wallet.shrincs.next}
@@ -1428,10 +1473,15 @@ class Node:
             hid = await rt.command("pay", int(amount_msat), ph, cltv)
             return {"htlc_id": hid, "cltv_expiry": cltv, "channel_id": rt.d["channel_id"]}
         if method in ("close", "forceclose", "cheat", "splice"):
-            cid = params[0]
-            rt, = [rt for c, rt in self.channels.items() if c.startswith(cid)]
+            rt = self._channel(params[0])
             return await rt.command(method, *params[1:])
         raise ProtocolError(f"unknown method {method}")
+
+    def _channel(self, cid_prefix):
+        rts = [rt for c, rt in self.channels.items() if c.startswith(cid_prefix)]
+        if len(rts) != 1:
+            raise ProtocolError(f"{'no' if not rts else 'more than one'} channel matches {cid_prefix!r}")
+        return rts[0]
 
     async def handle_control(self, reader, writer):
         try:

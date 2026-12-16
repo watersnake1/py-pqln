@@ -8,6 +8,7 @@
 Coins are found with bitcoind's `scantxoutset`, so only confirmed coins count.
 Inputs are signed through the SHRINCS leaf with a counter-persisted key."""
 import hashlib
+import math
 import os
 import time
 
@@ -147,6 +148,26 @@ class PqWallet:
             tx.vout[-1].nValue = change
         spent = [CTxOut(round(c["amount"] * 1e8), self.spk) for c in chosen]
         self.reserved.update((c["txid"], c["vout"]) for c in chosen)
+        return tx, spent
+
+    def sweep_all(self, dest_spk, feerate):
+        """An unsigned transaction moving every confirmed coin of this wallet to dest_spk (one output,
+        no change), and the outputs it spends. Reserves the coins."""
+        leaf = self.tree.leaves["pqc"]
+        coins = self.utxos()
+        if not coins:
+            raise ValueError("the P2MR wallet has no confirmed coins")
+        tx = CTransaction()
+        tx.version = 2
+        tx.vin = [CTxIn(COutPoint(int(c["txid"], 16), c["vout"]), nSequence=SEQUENCE_RBF) for c in coins]
+        tx.vout = [CTxOut(0, CScript(dest_spk))]
+        have = sum(round(c["amount"] * 1e8) for c in coins)
+        fee = math.ceil(feerate * vsize_with(tx, [(dummy_sig_stack(leaf, 1, proposal=self.proposal), leaf)] * len(coins)))
+        if have - fee < DUST_LIMIT:
+            raise ValueError(f"P2MR wallet has {have} sat; that does not cover the {fee} sat fee")
+        tx.vout[0].nValue = have - fee
+        spent = [CTxOut(round(c["amount"] * 1e8), self.spk) for c in coins]
+        self.reserved.update((c["txid"], c["vout"]) for c in coins)
         return tx, spent
 
     def sign_inputs(self, tx, spent, indices):

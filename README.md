@@ -107,7 +107,17 @@ python3 -m pqln.cli --control 39736 fundext <channel_id> <unsigned_tx_hex>
 - The node never broadcasts an external funding transaction.
 - Optional `close_to`: a witness scriptPubKey (hex) that this channel's cooperative close, sweeps
   and splice-outs pay instead of the node's wallet, so coins can return to the funding wallet.
-- Test: `python3 tests/e2e_external_funding_regtest.py`.
+- Test: `python3 tests/e2e_external_funding_regtest.py` (also covers the two methods below).
+
+Where coins go when a channel ends, and getting coins out of the node's own P2MR wallet:
+
+```sh
+python3 -m pqln.cli --control 39736 setcloseto <channel_id> [spk_hex]
+# this side's share of a later close (cooperative or forced) and its sweeps pay spk_hex;
+# no spk_hex: back to the node's wallet. Refused once the channel is SHUTDOWN/CLOSING/CLOSED.
+python3 -m pqln.cli --control 39736 withdraw <spk_hex> [<sat>|all] [feerate]
+# pay from the node's P2MR wallet: an amount (change stays) or every confirmed coin (no change)
+```
 
 ## Measured Sizes (All Verified Live on SHRINCSnet, Depth-8 SHRINCS)
 

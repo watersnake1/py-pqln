@@ -9,6 +9,9 @@ channel's close_to script receives the cooperative close output.
 Also checks the refusals: a wrong amount, a non-witness input (txid would change when signed),
 an unknown channel id. Each refused channel ends ABANDONED and nothing is signed.
 
+Then `setcloseto` (redirect one side's share of a close, here across a restart of that node) and
+`withdraw` (pay out of a node's own P2MR wallet: an amount with change, then everything).
+
 Usage: tests/e2e_external_funding_regtest.py [--keep]   (bitcoind from $PQLN_BITCOIN_DEV/build/bin)"""
 import os
 import shutil
@@ -83,15 +86,22 @@ def main():
         mine = lambda k=1: miner.generatetoaddress(k, maddr)  # noqa: E731
         mine(1)
 
-        ctl = {}
-        for name, (pport, cport) in NODES.items():
-            log = open(os.path.join(tmp, f"{name}.out"), "w")
-            procs.append(subprocess.Popen(
+        ctl, running = {}, {}
+
+        def start_node(name):
+            pport, cport = NODES[name]
+            log = open(os.path.join(tmp, f"{name}.out"), "a")
+            p = subprocess.Popen(
                 [sys.executable, "-m", "pqln.node", "--datadir", os.path.join(tmp, name), "--network", "regtest",
                  "--proposal", "hashcover", "--bitcoin-datadir", bdir, "--rpcport", str(RPCPORT), "--wallet", name,
                  "--peer-port", str(pport), "--control-port", str(cport), "--delay", "6", "--poll", "0.5"],
-                cwd=ROOT, stdout=log, stderr=subprocess.STDOUT))
+                cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            procs.append(p)
+            running[name] = p
             ctl[name] = cport
+
+        for name in NODES:
+            start_node(name)
         A = lambda m, *p: call(ctl["alice"], m, *p)  # noqa: E731
         B = lambda m, *p: call(ctl["bob"], m, *p)  # noqa: E731
         wait_for(lambda: _try(lambda: A("getinfo")) and _try(lambda: B("getinfo")), "nodes", 30)
@@ -156,6 +166,55 @@ def main():
         expect_error(lambda: A("openext", bob_id, 500_000, "6a00"), "witness-program")
         print("  unknown channel and bad close_to refused")
         assert rpc.getrawmempool() == []
+
+        # ---- 3: setcloseto on the accepter, survive a restart, cooperative close pays there
+        print("scenario 3: setcloseto, restart, close")
+        req = A("openext", bob_id, 600_000)
+        cid = req["channel_id"]
+        unsigned = unsigned_paying(req["funding_address"], 600_000)
+        A("fundext", cid, unsigned)
+        funder.sendrawtransaction(funder.signrawtransactionwithwallet(unsigned)["hex"])
+        mine(1)
+        wait_for(lambda: chan(A, cid)["state"] == "NORMAL" and chan(B, cid)["state"] == "NORMAL", "NORMAL")
+        A("pay", B("invoice", 150_000_000)["invoice"])
+        bob_to = miner.getaddressinfo(miner.getnewaddress("", "bech32m"))["scriptPubKey"]
+        assert B("setcloseto", cid[:16], bob_to) == {"channel_id": cid, "close_to": bob_to}
+        expect_error(lambda: B("setcloseto", cid, "6a00"), "witness-program")
+        expect_error(lambda: B("setcloseto", "ff" * 4, bob_to), "no channel matches")
+        running["bob"].terminate()
+        running["bob"].wait(30)
+        start_node("bob")
+        wait_for(lambda: _try(lambda: B("getinfo")), "bob restarted", 30)
+        A("connect", "127.0.0.1", NODES["bob"][0])
+        wait_for(lambda: bob_id in A("getinfo")["peers"], "reconnected", 30)
+        close = A("close", cid, "pqc")
+        mine(1)
+        wait_for(lambda: chan(A, cid)["state"] == "CLOSED" and chan(B, cid)["state"] == "CLOSED", "CLOSED")
+        outs = rpc.getrawtransaction(close["closing_txid"], True)["vout"]
+        bob_out = [o for o in outs if o["scriptPubKey"]["hex"] == bob_to]
+        assert len(bob_out) == 1 and round(bob_out[0]["value"] * 1e8) >= 140_000, outs
+        expect_error(lambda: B("setcloseto", cid, bob_to), "already fixed")
+        print(f"  bob's {round(bob_out[0]['value'] * 1e8)} sat went to his setcloseto script, after a restart")
+
+        # ---- 4: withdraw from a node's P2MR wallet
+        print("scenario 4: withdraw")
+        miner.sendtoaddress(B("pqaddress")["address"], 0.01)
+        miner.sendtoaddress(B("pqaddress")["address"], 0.002)
+        mine(1)
+        wait_for(lambda: B("pqaddress")["balance_sat"] == 1_200_000, "bob's P2MR wallet funded")
+        dest = miner.getaddressinfo(miner.getnewaddress("", "bech32m"))["scriptPubKey"]
+        w1 = B("withdraw", dest, 300_000, 2)
+        assert w1["sat"] == 300_000 and w1["fee_sat"] > 0, w1
+        mine(1)
+        w2 = B("withdraw", dest, "all")
+        tx2 = rpc.getrawtransaction(w2["txid"], True)
+        assert len(tx2["vout"]) == 1 and tx2["vout"][0]["scriptPubKey"]["hex"] == dest, tx2
+        assert w2["sat"] == 1_200_000 - 300_000 - w1["fee_sat"] - w2["fee_sat"], (w1, w2)
+        mine(1)
+        assert B("pqaddress")["balance_sat"] == 0
+        expect_error(lambda: B("withdraw", dest, "all"), "no confirmed coins")
+        expect_error(lambda: B("withdraw", "6a00", "all"), "witness-program")
+        print(f"  withdrew 300000 sat (change kept), then the remaining {w2['sat']} sat in {w2['inputs']} input(s)")
         print("PASS")
         ok = True
     finally:
