@@ -7,7 +7,9 @@ import os
 import sys
 
 BITCOIN_DEV = os.environ.get("PQLN_BITCOIN_DEV", os.path.expanduser("~/Repos/shrincsnet/bitcoin-dev"))
-sys.path.insert(0, os.path.join(BITCOIN_DEV, "test", "functional"))
+if os.environ.get("PQLN_BITCOIN_DEV") or not getattr(sys, "frozen", False):
+    sys.path.insert(0, os.path.join(BITCOIN_DEV, "test", "functional"))
+# else: a frozen app bundles the framework; `import test_framework` finds it as is
 
 from test_framework.crypto import p521, shrincs  # noqa: E402,F401
 from test_framework.crypto.secp256k1 import FAST_G, GE  # noqa: E402,F401

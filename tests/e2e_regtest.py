@@ -54,7 +54,7 @@ def main():
     bdir = os.path.join(tmp, "bitcoind")
     os.makedirs(bdir)
     with open(os.path.join(bdir, "bitcoin.conf"), "w") as f:
-        f.write(f"regtest=1\ntxindex=1\nfallbackfee=0.0001\n[regtest]\ntestactivationheight=p2mr@1\n"
+        f.write(f"regtest=1\ntxindex={0 if os.environ.get('PQLN_NO_TXINDEX') else 1}\nfallbackfee=0.0001\n[regtest]\ntestactivationheight=p2mr@1\n"
                 f"rpcport={RPCPORT}\nport={P2PPORT}\nlisten=0\n")
     procs = []
     bitcoind = subprocess.Popen([os.path.join(BIN, "bitcoind"), f"-datadir={bdir}"], stdout=subprocess.DEVNULL)
@@ -121,7 +121,15 @@ def main():
             return res
 
         def tx_of(txid):
-            return rpc.getrawtransaction(txid, True)
+            try:
+                return rpc.getrawtransaction(txid, True)
+            except Exception:  # no txindex (PQLN_NO_TXINDEX): look in the recent blocks
+                tip = rpc.getblockcount()
+                for h in range(tip, max(0, tip - 500), -1):
+                    bh = rpc.getblockhash(h)
+                    if txid in rpc.getblock(bh, 1)["tx"]:
+                        return rpc.call("getrawtransaction", txid, True, bh)
+                raise
 
         def check_pq(txid):
             """Every input of txid spends a P2MR output through a PQC (0xc2) leaf with SHRINCS signatures."""

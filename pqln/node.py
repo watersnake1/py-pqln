@@ -1167,7 +1167,7 @@ class ChannelRuntime:
 
     def confirmations(self, txid):
         try:
-            return self.rpc.getrawtransaction(txid, True).get("confirmations", 0)
+            return self.node.get_tx(txid, True).get("confirmations", 0)
         except RPCError:
             return -1
 
@@ -1227,7 +1227,7 @@ class ChannelRuntime:
             return txid
         if k == "htlc_out":
             tree = ch.delayed_tree("local", self.keys.revocation_hash(job["n"]))
-            txout = tx_from_hex(self.rpc.getrawtransaction(job["parent"])).vout[0]
+            txout = tx_from_hex(self.node.get_tx(job["parent"], False)).vout[0]
             inp = self.sweep_input(job["parent"], 0, txout, tree.leaves["delayed"], "delayed", sequence=self.d["local_delay"])
             return self.broadcast(build_sweep([inp], dest, feerate), "HTLC output sweep")
         if k == "penalty":
@@ -1282,13 +1282,30 @@ class Node:
         self.datadir = os.path.abspath(args.datadir)
         os.makedirs(os.path.join(self.datadir, "channels"), exist_ok=True)
         seed_path = os.path.join(self.datadir, "seed")
-        if not os.path.exists(seed_path):
-            _atomic_write(seed_path, secrets.token_hex(32))
-        with open(seed_path) as f:
-            self.seed = bytes.fromhex(f.read().strip())
+        if getattr(args, "seed_fd", None) is not None:
+            # The seed comes over a pipe from the process that started us (kept encrypted on disk there),
+            # so it is never written here.
+            with os.fdopen(args.seed_fd, "r") as f:
+                self.seed = bytes.fromhex(f.readline().strip())
+            if len(self.seed) != 32:
+                raise SystemExit("--seed-fd: expected 64 hex characters")
+        else:
+            if not os.path.exists(seed_path):
+                _atomic_write(seed_path, secrets.token_hex(32))
+            with open(seed_path) as f:
+                self.seed = bytes.fromhex(f.read().strip())
         self.node_id = sha256(self.seed + b"pqln/node_id").hex()
         self.network = args.network
         self.rpc = BitcoinRPC(args.bitcoin_datadir, args.network, args.rpcport, args.wallet)
+        if not args.wallet and not args.pq_wallet:
+            raise SystemExit("without --wallet (a bitcoind wallet) the node needs --pq-wallet")
+        self.tx_blocks_path = os.path.join(self.datadir, "tx_blocks.json")
+        self.tx_blocks = {}
+        if os.path.exists(self.tx_blocks_path):
+            with open(self.tx_blocks_path) as f:
+                self.tx_blocks = json.load(f)
+        self._locate_next = {}   # txid -> next block height to look in
+        self._block_txids = {}   # block hash -> set of txids (small cache)
         self.peer_port = args.peer_port
         self.control_port = args.control_port
         self.feerate = args.feerate
@@ -1506,6 +1523,51 @@ class Node:
         await self.run_peer(Peer(self, reader, writer))
 
     # ---------------------------------------------------------------- chain
+    LOCATE_DEPTH = 2016  # how far back a transaction is looked for, at most
+
+    def get_tx(self, txid, verbose=True):
+        """getrawtransaction that also works on a pruned node without txindex: a confirmed transaction is
+        found by looking through recent blocks (each block once per txid), and its block is remembered."""
+        try:
+            return self.rpc.getrawtransaction(txid, verbose)
+        except RPCError:
+            pass
+        bh = self.tx_blocks.get(txid) or self._locate(txid)
+        if not bh:
+            raise RPCError({"code": -5, "message": f"{txid}: not in the mempool or the recent blocks"})
+        try:
+            return self.rpc.call("getrawtransaction", txid, verbose, bh)
+        except RPCError:
+            self.tx_blocks.pop(txid, None)  # reorged away (or pruned): look again next time
+            raise
+
+    def _block_has(self, height, txid):
+        bh = self.rpc.getblockhash(height)
+        if bh not in self._block_txids:
+            if len(self._block_txids) > 64:
+                self._block_txids.clear()
+            self._block_txids[bh] = set(self.rpc.getblock(bh, 1)["tx"])
+        return bh if txid in self._block_txids[bh] else None
+
+    def _locate(self, txid):
+        tip = self.rpc.getblockcount()
+        start = self._locate_next.get(txid)
+        if start is None:
+            start = max(0, tip - self.LOCATE_DEPTH)
+            try:
+                start = max(start, int(self.rpc.call("getblockchaininfo", wallet=False).get("pruneheight", 0)))
+            except (RPCError, ValueError):
+                pass
+        for h in range(tip, start - 1, -1):  # newest first: most lookups are for recent transactions
+            bh = self._block_has(h, txid)
+            if bh:
+                self.tx_blocks[txid] = bh
+                self._locate_next.pop(txid, None)
+                _atomic_write(self.tx_blocks_path, json.dumps(self.tx_blocks))
+                return bh
+        self._locate_next[txid] = tip + 1
+        return None
+
     def find_spender(self, txid, vout, from_height):
         for mtxid in self.rpc.getrawmempool():
             t = self.rpc.getrawtransaction(mtxid, True)
@@ -1516,6 +1578,7 @@ class Node:
             blk = self.rpc.getblock(self.rpc.getblockhash(h), 2)
             for t in blk["tx"]:
                 if any(i.get("txid") == txid and i.get("vout") == vout for i in t["vin"]):
+                    self.tx_blocks[t["txid"]] = blk["hash"]
                     return t["hex"], h
         return None, None
 
@@ -1531,7 +1594,7 @@ class Node:
                     if d["state"] == "AWAITING_FUNDING" and not d.get("sent_ready"):
                         conf = rt.confirmations(d["funding_txid"])
                         if conf >= d["min_depth"]:
-                            ftx = self.rpc.getrawtransaction(d["funding_txid"], True)
+                            ftx = self.get_tx(d["funding_txid"], True)
                             out = ftx["vout"][d["funding_vout"]]
                             if out["scriptPubKey"]["hex"] != bytes(rt.ch.funding_info().scriptPubKey).hex() or \
                                     round(out["value"] * 1e8) != d["funding_sat"]:
@@ -1577,7 +1640,8 @@ def main():
     p.add_argument("--network", default="regtest", choices=["regtest", "signet"])
     p.add_argument("--bitcoin-datadir", required=True)
     p.add_argument("--rpcport", type=int, required=True)
-    p.add_argument("--wallet", required=True)
+    p.add_argument("--wallet", help="bitcoind wallet (only for classical funding; with --pq-wallet it is not needed)")
+    p.add_argument("--seed-fd", type=int, help="read the node seed (64 hex) from this file descriptor instead of DATADIR/seed")
     p.add_argument("--peer-port", type=int, required=True)
     p.add_argument("--control-port", type=int, required=True)
     p.add_argument("--feerate", type=int, default=2, help="sat/vB for commitments, HTLC transactions and sweeps")

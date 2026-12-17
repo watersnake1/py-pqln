@@ -67,14 +67,19 @@ class ShrincsSigner:
 
     def __init__(self, path, seed48):
         self.path = path
+        self.seed48 = seed48
         self.lock = threading.Lock()
         if os.path.exists(path):
             with open(path) as f:
                 st = json.load(f)
-            self.seckey = bytes.fromhex(st["seckey"])
             self.pubkey = bytes.fromhex(st["pubkey"])
             self.next = st["next"]
             self.log = st["log"]
+            if "seckey" in st:  # an older file kept the secret key in the clear: seal it now
+                self.seckey = bytes.fromhex(st["seckey"])
+                self._persist()
+            else:
+                self.seckey = self._unseal(bytes.fromhex(st["seckey_sealed"]), bytes.fromhex(st["seckey_check"]))
         else:
             result = shrincs.shrincs_keygen(seed48, STRUCTURE)
             assert isinstance(result, tuple), result
@@ -83,9 +88,24 @@ class ShrincsSigner:
             self.log = []
             self._persist()
 
+    # The secret key is cached (keygen takes seconds) but sealed with a pad derived from this key's
+    # seed, which derives from the node seed: without the node seed the file reveals nothing.
+    def _pad(self, n):
+        return hashlib.shake_256(b"pqln/seckey-pad" + self.seed48).digest(n)
+
+    def _check(self, seckey):
+        return hashlib.sha256(b"pqln/seckey-check" + self.seed48 + seckey).digest()[:16]
+
+    def _unseal(self, sealed, check):
+        seckey = bytes(a ^ b for a, b in zip(sealed, self._pad(len(sealed))))
+        if self._check(seckey) != check:
+            raise ValueError(f"{self.path}: the key file does not belong to this node seed")
+        return seckey
+
     def _persist(self):
         _atomic_write(self.path, json.dumps({
-            "seckey": self.seckey.hex(),
+            "seckey_sealed": bytes(a ^ b for a, b in zip(self.seckey, self._pad(len(self.seckey)))).hex(),
+            "seckey_check": self._check(self.seckey).hex(),
             "pubkey": self.pubkey.hex(),
             "structure": STRUCTURE.hex(),
             "next": self.next,

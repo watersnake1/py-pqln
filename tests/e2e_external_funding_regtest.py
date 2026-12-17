@@ -65,7 +65,7 @@ def main():
     bdir = os.path.join(tmp, "bitcoind")
     os.makedirs(bdir)
     with open(os.path.join(bdir, "bitcoin.conf"), "w") as f:
-        f.write(f"regtest=1\ntxindex=1\nfallbackfee=0.0001\n[regtest]\n"
+        f.write(f"regtest=1\ntxindex={0 if os.environ.get('PQLN_NO_TXINDEX') else 1}\nfallbackfee=0.0001\n[regtest]\n"
                 f"testactivationheight=p2mr@1\ntestactivationheight=hashcover@1\n"
                 f"rpcport={RPCPORT}\nport={P2PPORT}\nlisten=0\n")
     procs = [subprocess.Popen([os.path.join(BIN, "bitcoind"), f"-datadir={bdir}"], stdout=subprocess.DEVNULL)]

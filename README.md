@@ -84,6 +84,19 @@ Use `--proposal` with `dual-leaf`, `dual-leaf-0x03`, `dual-leaf-0x07`, `hashcove
 `hashcover-hybrid`, or `hashcover-musig2`, and add `--truc` for zero-fee v3 commitments with P2A
 anchors.
 
+## Pruned Nodes, No Wallet, Seed Over a Pipe
+
+- **No txindex needed.** A confirmed transaction the node watches (funding, commitments, sweep parents) is
+  found by looking through the recent blocks (up to 2016 back, never below `pruneheight`), each block once
+  per transaction; its block hash is remembered in `DATADIR/tx_blocks.json` and passed to
+  `getrawtransaction`. A pruned bitcoind (`prune=550`) works. Test: `PQLN_NO_TXINDEX=1 python3 tests/e2e_regtest.py --pq-wallet`.
+- **No bitcoind wallet with `--pq-wallet`.** `--wallet` is only needed for classical (bitcoind wallet) funding.
+- **`--seed-fd N`** reads the node seed (64 hex) from an inherited file descriptor instead of `DATADIR/seed`,
+  so a parent process can keep it encrypted and the seed is never written to disk.
+- **Sealed key files.** `keys/*.json` no longer hold SHRINCS secret keys in the clear: the cached key is
+  XORed with a pad derived from the key's seed (which derives from the node seed) and checked on load.
+  Older files are sealed the first time they are loaded.
+
 ## Single-Transaction (External) Funding
 
 A channel can be funded directly by a wallet outside the node: the funding transaction spends

@@ -16,7 +16,7 @@ class BitcoinRPC:
     def __init__(self, datadir, chain, port, wallet=None, host="127.0.0.1"):
         sub = {"main": "", "signet": "signet", "regtest": "regtest", "test": "testnet3"}[chain]
         self.cookie_path = os.path.join(datadir, sub, ".cookie")
-        self.url = f"http://{host}:{port}/" + (f"wallet/{wallet}" if wallet else "")
+        self.url = f"http://{host}:{port}/" + (f"wallet/{wallet}" if wallet else "")  # no wallet: node RPCs only
         self.base_url = f"http://{host}:{port}/"
         self._id = 0
 
