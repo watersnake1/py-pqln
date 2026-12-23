@@ -1307,6 +1307,7 @@ class Node:
         self._locate_next = {}   # txid -> next block height to look in
         self._block_txids = {}   # block hash -> set of txids (small cache)
         self.peer_port = args.peer_port
+        self.peer_host = args.peer_host
         self.control_port = args.control_port
         self.feerate = args.feerate
         self.delay = args.delay
@@ -1353,7 +1354,7 @@ class Node:
     async def control(self, method, params):
         if method == "getinfo":
             return {"node_id": self.node_id, "network": self.network, "proposal": self.proposal,
-                    "truc": self.truc, "peer_port": self.peer_port, "height": self.rpc.getblockcount(),
+                    "truc": self.truc, "peer_port": self.peer_port, "peer_host": self.peer_host, "height": self.rpc.getblockcount(),
                     "peers": list(self.peers), "channels": len(self.channels)}
         if method == "connect":
             host, port = params
@@ -1627,10 +1628,11 @@ class Node:
         loop = asyncio.get_running_loop()
         for rt in self.channels.values():
             loop.create_task(rt.worker())
-        await asyncio.start_server(self.on_peer, "127.0.0.1", self.peer_port)
+        await asyncio.start_server(self.on_peer, self.peer_host, self.peer_port)
         await asyncio.start_server(self.handle_control, "127.0.0.1", self.control_port)
         loop.create_task(self.watcher())
-        log.info("node %s: peers on %d, control on %d", self.node_id, self.peer_port, self.control_port)
+        log.info("node %s: peers on %s:%d, control on 127.0.0.1:%d", self.node_id, self.peer_host, self.peer_port,
+                 self.control_port)
         await asyncio.Event().wait()
 
 
@@ -1643,6 +1645,9 @@ def main():
     p.add_argument("--wallet", help="bitcoind wallet (only for classical funding; with --pq-wallet it is not needed)")
     p.add_argument("--seed-fd", type=int, help="read the node seed (64 hex) from this file descriptor instead of DATADIR/seed")
     p.add_argument("--peer-port", type=int, required=True)
+    p.add_argument("--peer-host", default="127.0.0.1",
+                   help="address to accept peers on (default 127.0.0.1: this machine only; 0.0.0.0: every interface). "
+                        "The control port always stays on 127.0.0.1: it has no authentication")
     p.add_argument("--control-port", type=int, required=True)
     p.add_argument("--feerate", type=int, default=2, help="sat/vB for commitments, HTLC transactions and sweeps")
     p.add_argument("--delay", type=int, default=6, help="to_self_delay we ask of the peer")

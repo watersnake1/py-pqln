@@ -93,6 +93,9 @@ anchors.
 - **No bitcoind wallet with `--pq-wallet`.** `--wallet` is only needed for classical (bitcoind wallet) funding.
 - **`--seed-fd N`** reads the node seed (64 hex) from an inherited file descriptor instead of `DATADIR/seed`,
   so a parent process can keep it encrypted and the seed is never written to disk.
+- **`--peer-host HOST`** is where the node accepts peers: `127.0.0.1` (default, this machine only) or
+  `0.0.0.0` (every interface, for peers on other machines). The control port always stays on
+  `127.0.0.1`: it has no authentication. Peer connections are not encrypted or authenticated either.
 - **Sealed key files.** `keys/*.json` no longer hold SHRINCS secret keys in the clear: the cached key is
   XORed with a pad derived from the key's seed (which derives from the node seed) and checked on load.
   Older files are sealed the first time they are loaded.
