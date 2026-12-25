@@ -12,6 +12,9 @@ local regtest.
 > `0xc2` leaves and `OP_CHECKSIG*`, and the old proposals are refused (a `0xc4` leaf is now an
 > undefined leaf version, spendable by anyone who knows it). P2MR helpers are in
 > [pqln/p2mr.py](pqln/p2mr.py), since the node's test framework no longer has them.
+>
+> **[docs/hashstone.md](docs/hashstone.md)**: every change this fork makes, and how to set up a node that a
+> peer on another machine can open a channel with (networking, what to exchange, commands).
 
 - **Hashstone** (`--proposal hashstone`, the default): P2MR leaf version `0xc2`, bare 48-byte SHRINCS
   keys with `OP_CHECKSIG` / `OP_CHECKSIGVERIFY`, `SIGHASH_DEFAULT`, single-leaf control blocks `0xc3`,
