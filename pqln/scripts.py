@@ -2,8 +2,8 @@
 
 Every tree here has two leaves or more: a P2MR tree of one leaf of version 0xc2
 or 0xc4 is valid to spend without running its script, so anyone could take it.
-`tree()` refuses to build one. (For Hashcover 0xc0 tapscript leaves, see
-`scripts_hashcover.py`.)
+`tree()` refuses to build one. (For Hashstone 0xc2 tapscript leaves, see
+`scripts_hashstone.py`.)
 
 Keys in PQC leaves (0xc2) are 49-byte SHRINCS keys. SHRINCS keys cannot be
 tweaked, so revocation does not use BOLT 3 revocation keys: a revocable output has

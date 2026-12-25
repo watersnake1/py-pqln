@@ -66,7 +66,7 @@ def main():
     os.makedirs(bdir)
     with open(os.path.join(bdir, "bitcoin.conf"), "w") as f:
         f.write(f"regtest=1\ntxindex={0 if os.environ.get('PQLN_NO_TXINDEX') else 1}\nfallbackfee=0.0001\n[regtest]\n"
-                f"testactivationheight=p2mr@1\ntestactivationheight=hashcover@1\n"
+                f"testactivationheight=hashstone@1\n"
                 f"rpcport={RPCPORT}\nport={P2PPORT}\nlisten=0\n")
     procs = [subprocess.Popen([os.path.join(BIN, "bitcoind"), f"-datadir={bdir}"], stdout=subprocess.DEVNULL)]
     ok = False
@@ -93,7 +93,7 @@ def main():
             log = open(os.path.join(tmp, f"{name}.out"), "a")
             p = subprocess.Popen(
                 [sys.executable, "-m", "pqln.node", "--datadir", os.path.join(tmp, name), "--network", "regtest",
-                 "--proposal", "hashcover", "--bitcoin-datadir", bdir, "--rpcport", str(RPCPORT), "--wallet", name,
+                 "--proposal", "hashstone", "--bitcoin-datadir", bdir, "--rpcport", str(RPCPORT), "--wallet", name,
                  "--peer-port", str(pport), "--control-port", str(cport), "--delay", "6", "--poll", "0.5"],
                 cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             procs.append(p)

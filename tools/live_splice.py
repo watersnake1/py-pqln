@@ -5,8 +5,8 @@
   2. dual-leaf-0x03   (0xc2 0x03 SHRINCS + P-521: 882 vB splice-in, 604 vB splice-out)
   3. dual-leaf-0x07   (0xc2 0x07 SHRINCS + P-521 + secp256k1: 955 vB splice-in, 652 vB splice-out)
   4. hashcover        (0xc0 bare SHRINCS: 716 vB splice-in, 495 vB splice-out)
-  5. hashcover-hybrid (0xc0 secp256k1 + SHRINCS: 790 vB splice-in, 545 vB splice-out)
-  6. hashcover-musig2 (0xc0 MuSig2 + SHRINCS: 765 vB splice-in, 520 vB splice-out)
+  5. hashstone-hybrid (0xc0 secp256k1 + SHRINCS: 790 vB splice-in, 545 vB splice-out)
+  6. hashstone-musig2 (0xc0 MuSig2 + SHRINCS: 765 vB splice-in, 520 vB splice-out)
   7. hashcover-truc   (0xc0 SHRINCS + zero-fee TRUC v3 commitments: confirmed splices + stateless force close)
 
 All datadirs are persisted under /Users/satoshi/Repos/shrincsnet/ln/splice-* and all
@@ -36,10 +36,10 @@ SUITES = {
     "dual-leaf": ("dual-leaf", False, {"alice": (39135, 39136), "bob": (39145, 39146)}, 2, 0),
     "dual-leaf-0x03": ("dual-leaf-0x03", False, {"alice": (39235, 39236), "bob": (39245, 39246)}, 2, 0),
     "dual-leaf-0x07": ("dual-leaf-0x07", False, {"alice": (39335, 39336), "bob": (39345, 39346)}, 2, 0),
-    "hashcover": ("hashcover", False, {"alice": (39435, 39436), "bob": (39445, 39446)}, 2, 0),
-    "hashcover-hybrid": ("hashcover-hybrid", False, {"alice": (39455, 39456), "bob": (39465, 39466)}, 2, 0),
-    "hashcover-musig2": ("hashcover-musig2", False, {"alice": (39475, 39476), "bob": (39485, 39486)}, 2, 0),
-    "hashcover-truc": ("hashcover", True, {"alice": (39495, 39496), "bob": (39505, 39506)}, 3, 1),
+    "hashstone": ("hashstone", False, {"alice": (39435, 39436), "bob": (39445, 39446)}, 2, 0),
+    "hashstone-hybrid": ("hashstone-hybrid", False, {"alice": (39455, 39456), "bob": (39465, 39466)}, 2, 0),
+    "hashstone-musig2": ("hashstone-musig2", False, {"alice": (39475, 39476), "bob": (39485, 39486)}, 2, 0),
+    "hashcover-truc": ("hashstone", True, {"alice": (39495, 39496), "bob": (39505, 39506)}, 3, 1),
 }
 
 

@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 from pqln.fw import (  # noqa: E402
     LEAF_VERSION_ECC,
     LEAF_VERSION_PQC,
-    LEAF_VERSION_TAPSCRIPT,
+    LEAF_VERSION_TAPSCRIPT_C2,
     COutPoint,
     CScript,
     CTransaction,
@@ -25,8 +25,8 @@ from pqln.fw import (  # noqa: E402
     CTxOut,
     OP_CHECKLOCKTIMEVERIFY,
     OP_CHECKSEQUENCEVERIFY,
-    OP_CHECKSHRINCS,
-    OP_CHECKSHRINCSVERIFY,
+    OP_CHECKSIG,
+    OP_CHECKSIGVERIFY,
     OP_CHECKSIG,
     OP_CHECKSIGVERIFY,
     OP_DROP,
@@ -190,7 +190,7 @@ def measure_hashcover_p2mr(sig_shrincs=SIG_SHRINCS_D8, hybrid=None, secp_fallbac
     """Measure Hashcover P2MR (0xc0 tapscript, single-leaf allowed).
 
     hybrid:
-      None          -> SHRINCS alone (OP_CHECKSHRINCS*)
+      None          -> SHRINCS alone (OP_CHECKSIG*)
       "secp"        -> script hybrid: 1 secp256k1 + 1 SHRINCS sig per party
       "secp_musig2" -> script hybrid: 1 aggregated MuSig2 secp256k1 sig on 2-of-2 spends + 2 SHRINCS sigs
     secp_fallback_leaf:
@@ -201,41 +201,41 @@ def measure_hashcover_p2mr(sig_shrincs=SIG_SHRINCS_D8, hybrid=None, secp_fallbac
 
     def s1():
         if hybrid is None:
-            return [K_SHRINCS, OP_CHECKSHRINCS], [bytes(sig_shrincs)]
-        return [K_SECP, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSHRINCS], [bytes(sig_shrincs), bytes(SIG_SECP)]
+            return [K_SHRINCS, OP_CHECKSIG], [bytes(sig_shrincs)]
+        return [K_SECP, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG], [bytes(sig_shrincs), bytes(SIG_SECP)]
 
     def s2():
         if hybrid is None:
-            return [K_SHRINCS, OP_CHECKSHRINCSVERIFY, K_SHRINCS, OP_CHECKSHRINCS], [bytes(sig_shrincs), bytes(sig_shrincs)]
+            return [K_SHRINCS, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG], [bytes(sig_shrincs), bytes(sig_shrincs)]
         if hybrid == "secp":
             ops = [K_SECP, OP_CHECKSIGVERIFY, K_SECP, OP_CHECKSIGVERIFY,
-                   K_SHRINCS, OP_CHECKSHRINCSVERIFY, K_SHRINCS, OP_CHECKSHRINCS]
+                   K_SHRINCS, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG]
             return ops, [bytes(sig_shrincs), bytes(sig_shrincs), bytes(SIG_SECP), bytes(SIG_SECP)]
         if hybrid == "secp_musig2":
             ops = [K_SECP, OP_CHECKSIGVERIFY,
-                   K_SHRINCS, OP_CHECKSHRINCSVERIFY, K_SHRINCS, OP_CHECKSHRINCS]
+                   K_SHRINCS, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG]
             return ops, [bytes(sig_shrincs), bytes(sig_shrincs), bytes(SIG_SECP)]
         raise ValueError(hybrid)
 
     s1_ops, s1_stack = s1()
     s2_ops, s2_stack = s2()
 
-    funding_leaves = [("pqc", CScript(s2_ops), LEAF_VERSION_TAPSCRIPT)]
-    remote_leaves = [("pqc", CScript(s1_ops), LEAF_VERSION_TAPSCRIPT)]
+    funding_leaves = [("pqc", CScript(s2_ops), LEAF_VERSION_TAPSCRIPT_C2)]
+    remote_leaves = [("pqc", CScript(s1_ops), LEAF_VERSION_TAPSCRIPT_C2)]
     if secp_fallback_leaf:
-        funding_leaves.append(("ecc", CScript([K_SECP, OP_CHECKSIGVERIFY, K_SECP, OP_CHECKSIG]), LEAF_VERSION_TAPSCRIPT))
-        remote_leaves.append(("ecc", CScript([K_SECP, OP_CHECKSIG]), LEAF_VERSION_TAPSCRIPT))
+        funding_leaves.append(("ecc", CScript([K_SECP, OP_CHECKSIGVERIFY, K_SECP, OP_CHECKSIG]), LEAF_VERSION_TAPSCRIPT_C2))
+        remote_leaves.append(("ecc", CScript([K_SECP, OP_CHECKSIG]), LEAF_VERSION_TAPSCRIPT_C2))
 
     funding = p2mr_construct(funding_leaves)
     to_remote = p2mr_construct(remote_leaves)
     to_local = p2mr_construct([
-        ("delayed", CScript([DELAY, OP_CHECKSEQUENCEVERIFY, OP_DROP] + s1_ops), LEAF_VERSION_TAPSCRIPT),
-        ("revoke", CScript([OP_SHA256, H32, OP_EQUALVERIFY] + s1_ops), LEAF_VERSION_TAPSCRIPT),
+        ("delayed", CScript([DELAY, OP_CHECKSEQUENCEVERIFY, OP_DROP] + s1_ops), LEAF_VERSION_TAPSCRIPT_C2),
+        ("revoke", CScript([OP_SHA256, H32, OP_EQUALVERIFY] + s1_ops), LEAF_VERSION_TAPSCRIPT_C2),
     ])
     recv_htlc = p2mr_construct([
-        ("success", CScript([OP_SIZE, 32, OP_EQUALVERIFY, OP_SHA256, H32, OP_EQUALVERIFY] + s2_ops), LEAF_VERSION_TAPSCRIPT),
-        [("timeout", CScript([CLTV, OP_CHECKLOCKTIMEVERIFY, OP_DROP] + s1_ops), LEAF_VERSION_TAPSCRIPT),
-         ("revoke", CScript([OP_SHA256, H32, OP_EQUALVERIFY] + s1_ops), LEAF_VERSION_TAPSCRIPT)],
+        ("success", CScript([OP_SIZE, 32, OP_EQUALVERIFY, OP_SHA256, H32, OP_EQUALVERIFY] + s2_ops), LEAF_VERSION_TAPSCRIPT_C2),
+        [("timeout", CScript([CLTV, OP_CHECKLOCKTIMEVERIFY, OP_DROP] + s1_ops), LEAF_VERSION_TAPSCRIPT_C2),
+         ("revoke", CScript([OP_SHA256, H32, OP_EQUALVERIFY] + s1_ops), LEAF_VERSION_TAPSCRIPT_C2)],
     ])
 
     commit_vb = measure_tx(1, [out_spk, out_spk], [p2mr_wit(s2_stack, funding.leaves["pqc"])])
@@ -272,14 +272,14 @@ def measure_hashcover_taproot(sig_shrincs=SIG_SHRINCS_D8, hybrid=None):
 
     def s1():
         if hybrid is None:
-            return [K_SHRINCS, OP_CHECKSHRINCS], [bytes(sig_shrincs)]
-        return [K_SECP, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSHRINCS], [bytes(sig_shrincs), bytes(SIG_SECP)]
+            return [K_SHRINCS, OP_CHECKSIG], [bytes(sig_shrincs)]
+        return [K_SECP, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG], [bytes(sig_shrincs), bytes(SIG_SECP)]
 
     def s2():
         if hybrid is None:
-            return [K_SHRINCS, OP_CHECKSHRINCSVERIFY, K_SHRINCS, OP_CHECKSHRINCS], [bytes(sig_shrincs), bytes(sig_shrincs)]
+            return [K_SHRINCS, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG], [bytes(sig_shrincs), bytes(sig_shrincs)]
         ops = [K_SECP, OP_CHECKSIGVERIFY, K_SECP, OP_CHECKSIGVERIFY,
-               K_SHRINCS, OP_CHECKSHRINCSVERIFY, K_SHRINCS, OP_CHECKSHRINCS]
+               K_SHRINCS, OP_CHECKSIGVERIFY, K_SHRINCS, OP_CHECKSIG]
         return ops, [bytes(sig_shrincs), bytes(sig_shrincs), bytes(SIG_SECP), bytes(SIG_SECP)]
 
     s1_ops, s1_stack = s1()

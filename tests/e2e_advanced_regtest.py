@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""End-to-end regtest suite covering the four advanced pqln modes (all with --pq-wallet):
+"""End-to-end regtest suite covering the advanced pqln modes on Hashstone (all with --pq-wallet):
 
-  1. hashcover-musig2: BIP 327 MuSig2 + SHRINCS (520 vB commit/coop, 503 vB HTLC-success,
+  1. hashstone-musig2: BIP 327 MuSig2 + SHRINCS (520 vB commit/coop, 503 vB HTLC-success,
      plus on-chain HTLC-timeout after CLTV expiry and breach penalty).
-  2. dual-leaf-0x03: Dual-Leaf P2MR 0xc2 chained SHRINCS + P-521 (604 vB commit/coop, 628 vB penalty).
-  3. dual-leaf-0x07: Dual-Leaf P2MR 0xc2 chained SHRINCS + P-521 + secp256k1 (652 vB commit/coop, 676 vB penalty).
-  4. hashcover + --truc: zero-fee v3 TRUC commitments with 0-sat P2A anchor (51024e73),
+  2. hashstone + --truc: zero-fee v3 TRUC commitments with 0-sat P2A anchor (51024e73),
      CPFP-bumped via submitpackage, including a 5,777 B stateless SHRINCS fallback force close
      and a TRUC breach penalty.
 
+(The previous chain's Dual-Leaf 0x03/0x07 modes are retired: Hashstone has no such key types.)
+
 Usage: tests/e2e_advanced_regtest.py [--keep] [mode ...]
-  modes: musig2 dual-leaf-0x03 dual-leaf-0x07 truc (default: all four)"""
+  modes: musig2 truc (default: both)"""
 import os
 import shutil
 import subprocess
@@ -114,10 +114,10 @@ def run_suite(name, proposal, truc, ports, bdir, rpc, miner, maddr, tmp):
         mine(1)
         wait_for(lambda: confirmed(cc["closing_txid"]), "coop close confirmed")
         print(f"  coop close: {cc['closing_txid']} ({cc['vsize']} vB)", flush=True)
-        if proposal == "hashcover-musig2":
+        if proposal == "hashstone-musig2":
             wit = tx_of(cc["closing_txid"])["vin"][0]["txinwitness"]
             assert [len(w) // 2 for w in wit[:3]] == [660, 660, 64], [len(w) // 2 for w in wit]
-            assert wit[-1] == "c1"
+            assert wit[-1] == "c3"
             assert cc["vsize"] == 520, cc["vsize"]
         elif proposal == "dual-leaf-0x03":
             assert cc["vsize"] == 604, cc["vsize"]
@@ -163,7 +163,7 @@ def run_suite(name, proposal, truc, ports, bdir, rpc, miner, maddr, tmp):
         mine(1)
         assert confirmed(pen)
         print(f"  penalty: {pen} ({tx_of(pen)['vsize']} vB)", flush=True)
-        if proposal == "hashcover-musig2":
+        if proposal == "hashstone-musig2":
             assert tx_of(pen)["vsize"] == 569
         elif proposal == "dual-leaf-0x03":
             assert tx_of(pen)["vsize"] == 628
@@ -181,7 +181,7 @@ def run_suite(name, proposal, truc, ports, bdir, rpc, miner, maddr, tmp):
         mine(1)
         assert confirmed(htx)
         print(f"  HTLC-success: {htx} ({tx_of(htx)['vsize']} vB)", flush=True)
-        if proposal == "hashcover-musig2":
+        if proposal == "hashstone-musig2":
             assert tx_of(htx)["vsize"] == 503, tx_of(htx)["vsize"]
         mine(DELAY)
         wait_for(lambda: any(j["done"] and j["kind"] == "htlc_out" for j in chan(B, cid)["jobs"]), "HTLC-success sweep")
@@ -222,7 +222,7 @@ def main():
     keep = "--keep" in sys.argv
     selected = [a for a in sys.argv[1:] if not a.startswith("-")]
     if not selected:
-        selected = ["musig2", "dual-leaf-0x03", "dual-leaf-0x07", "truc"]
+        selected = ["musig2", "truc"]
 
     tmp = tempfile.mkdtemp(prefix="pqln-adv-e2e-")
     print(f"datadir {tmp}", flush=True)
@@ -230,7 +230,7 @@ def main():
     os.makedirs(bdir)
     with open(os.path.join(bdir, "bitcoin.conf"), "w") as f:
         f.write(f"regtest=1\ntxindex=1\nfallbackfee=0.0001\n[regtest]\n"
-                f"testactivationheight=p2mr@1\ntestactivationheight=hashcover@1\n"
+                f"testactivationheight=hashstone@1\n"
                 f"rpcport={RPCPORT}\nport={P2PPORT}\nlisten=0\n")
     bitcoind = subprocess.Popen([os.path.join(BIN, "bitcoind"), f"-datadir={bdir}"], stdout=subprocess.DEVNULL)
     ok = False
@@ -245,10 +245,8 @@ def main():
         miner.generatetoaddress(120, maddr)
 
         specs = {
-            "musig2": ("hashcover-musig2", False, {"alice": (30135, 30136), "bob": (30145, 30146)}),
-            "dual-leaf-0x03": ("dual-leaf-0x03", False, {"alice": (30235, 30236), "bob": (30245, 30246)}),
-            "dual-leaf-0x07": ("dual-leaf-0x07", False, {"alice": (30335, 30336), "bob": (30345, 30346)}),
-            "truc": ("hashcover", True, {"alice": (30435, 30436), "bob": (30445, 30446)}),
+            "musig2": ("hashstone-musig2", False, {"alice": (30135, 30136), "bob": (30145, 30146)}),
+            "truc": ("hashstone", True, {"alice": (30435, 30436), "bob": (30445, 30446)}),
         }
         for key in selected:
             prop, truc, ports = specs[key]

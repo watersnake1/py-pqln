@@ -16,13 +16,13 @@ pays fees dynamically via a v3 CPFP child regardless of actual witness size
 (including the 5,777 B stateless SHRINCS fallback)."""
 import hashlib
 
-from . import musig2, scripts, scripts_hashcover, scripts_hashcover_hybrid, scripts_hashcover_musig2
+from . import musig2, scripts, scripts_hashstone, scripts_hashstone_hybrid, scripts_hashstone_musig2
 from .fw import (
     KEY_TYPE_HYBRID,
     KEY_TYPE_HYBRID_SECP256K1,
     KEY_TYPE_SHRINCS,
     LEAF_VERSION_PQC,
-    LEAF_VERSION_TAPSCRIPT,
+    LEAF_VERSION_TAPSCRIPT_C2,
     PAY_TO_ANCHOR,
     COutPoint,
     CTransaction,
@@ -36,9 +36,9 @@ from .fw import (
 )
 from .keys import (
     ECC_SIG_SIZE,
-    HASHCOVER_CTX,
-    HASHCOVER_KEY_VERSION,
-    HASHCOVER_SIG_SIZE,
+    HASHSTONE_CTX,
+    HASHSTONE_KEY_VERSION,
+    HASHSTONE_SIG_SIZE,
     PQC_HYBRID_03_SIG_SIZE,
     PQC_HYBRID_07_SIG_SIZE,
     PQC_SIG_SIZE,
@@ -46,24 +46,45 @@ from .keys import (
     verify_dual_leaf_0x03,
     verify_dual_leaf_0x07,
     verify_ecc,
-    verify_hashcover,
-    verify_hashcover_hybrid,
+    verify_hashstone,
+    verify_hashstone_hybrid,
     verify_pqc,
 )
 
+# Hashstone (SHRINCSnet since its relaunch on 2026-12-23): every leaf is version 0xc2 tapscript.
 PROPOSALS = (
-    "dual-leaf",
-    "dual-leaf-0x03",
-    "dual-leaf-0x07",
-    "hashcover",
-    "hashcover-hybrid",
-    "hashcover-musig2",
+    "hashstone",
+    "hashstone-hybrid",
+    "hashstone-musig2",
+)
+# Proposals of SHRINCSnet's previous chain. Dual-Leaf P2MR put typed keys in 0xc2 leaves and P-521 keys
+# in 0xc4 leaves; under Hashstone 0xc2 means bip-tapscript-c2 (a 49-byte key is an unknown key type there)
+# and 0xc4 is an undefined leaf version, so such outputs could be spent by anyone. Hashcover's 0xc0
+# OP_CHECKSHRINCS* scripts became the hashstone* proposals. Their code paths remain but are never used.
+RETIRED_PROPOSALS = (
+    "dual-leaf", "dual-leaf-0x03", "dual-leaf-0x07", "delving", "delving-0x03", "delving-0x07",
+    "hashcover", "hashcover-hybrid", "hashcover-musig2",
 )
 _LEGACY_PROPOSALS = {
     "delving": "dual-leaf",
     "delving-0x03": "dual-leaf-0x03",
     "delving-0x07": "dual-leaf-0x07",
 }
+
+
+class RetiredProposal(ValueError):
+    pass
+
+
+def check_proposal(proposal):
+    """The proposal, if this node can run it on Hashstone; else raise RetiredProposal or ValueError."""
+    if proposal in RETIRED_PROPOSALS:
+        raise RetiredProposal(
+            f"proposal {proposal!r} belongs to SHRINCSnet's retired chain (before the 2026-12-23 relaunch); "
+            f"under Hashstone its outputs are unsafe. Use one of: {', '.join(PROPOSALS)}")
+    if proposal not in PROPOSALS:
+        raise ValueError(f"unknown proposal {proposal!r} (choose {', '.join(PROPOSALS)})")
+    return proposal
 DUST_LIMIT = 546
 SEQUENCE_RBF = 0xfffffffd
 MUSIG2_PUBNONCE_SIZE = 66
@@ -78,10 +99,10 @@ def other(party):
     return "accepter" if party == "opener" else "opener"
 
 
-def key_version(leaf, proposal="dual-leaf"):
+def key_version(leaf, proposal="hashstone"):
     proposal = normalize_proposal(proposal)
-    if leaf.version == LEAF_VERSION_TAPSCRIPT:
-        return HASHCOVER_KEY_VERSION
+    if leaf.version == LEAF_VERSION_TAPSCRIPT_C2:
+        return HASHSTONE_KEY_VERSION
     if leaf.version == LEAF_VERSION_PQC:
         return {
             "dual-leaf": KEY_TYPE_SHRINCS,
@@ -92,13 +113,13 @@ def key_version(leaf, proposal="dual-leaf"):
 
 
 def hash_type(leaf):
-    return SIGHASH_DEFAULT if leaf.version == LEAF_VERSION_TAPSCRIPT else SIGHASH_ALL
+    return SIGHASH_DEFAULT if leaf.version == LEAF_VERSION_TAPSCRIPT_C2 else SIGHASH_ALL
 
 
-def dummy_sig(leaf, proposal="dual-leaf"):
+def dummy_sig(leaf, proposal="hashstone"):
     proposal = normalize_proposal(proposal)
-    if leaf.version == LEAF_VERSION_TAPSCRIPT:
-        return bytes(HASHCOVER_SIG_SIZE)
+    if leaf.version == LEAF_VERSION_TAPSCRIPT_C2:
+        return bytes(HASHSTONE_SIG_SIZE)
     if leaf.version == LEAF_VERSION_PQC:
         return bytes({
             "dual-leaf": PQC_SIG_SIZE,
@@ -108,13 +129,13 @@ def dummy_sig(leaf, proposal="dual-leaf"):
     return bytes(ECC_SIG_SIZE)
 
 
-def dummy_sig_stack(leaf, count=1, proposal="dual-leaf"):
+def dummy_sig_stack(leaf, count=1, proposal="hashstone"):
     """Placeholder witness signature stack for fee estimation (1-of-1 or 2-of-2)."""
-    if proposal == "hashcover-hybrid":
-        return [bytes(HASHCOVER_SIG_SIZE)] * count + [bytes(SECP_SIG_SIZE)] * count
-    if proposal == "hashcover-musig2":
+    if proposal == "hashstone-hybrid":
+        return [bytes(HASHSTONE_SIG_SIZE)] * count + [bytes(SECP_SIG_SIZE)] * count
+    if proposal == "hashstone-musig2":
         # 2-of-2 aggregates the secp256k1 side into ONE 64 B Schnorr sig; 1-of-1 also has 1.
-        return [bytes(HASHCOVER_SIG_SIZE)] * count + [bytes(SECP_SIG_SIZE)]
+        return [bytes(HASHSTONE_SIG_SIZE)] * count + [bytes(SECP_SIG_SIZE)]
     return [dummy_sig(leaf, proposal)] * count
 
 
@@ -132,12 +153,12 @@ def vsize_with(tx, witnesses):
     return t.get_vsize()
 
 
-def sighash(tx, spent, i, leaf, proposal="dual-leaf"):
+def sighash(tx, spent, i, leaf, proposal="hashstone"):
     return p2mr_sighash(tx, spent, hash_type(leaf), i, leaf, key_version=key_version(leaf, proposal))
 
 
 def sighash_secp(tx, spent, i, leaf):
-    """BIP 342 sighash (key_version 0, SIGHASH_DEFAULT) for OP_CHECKSIG* in a 0xc0 leaf."""
+    """BIP 342 sighash (key_version 0, SIGHASH_DEFAULT) for a 32-byte secp256k1 key's OP_CHECKSIG* in a 0xc2 leaf."""
     return p2mr_sighash(tx, spent, SIGHASH_DEFAULT, i, leaf, key_version=0)
 
 
@@ -149,17 +170,17 @@ class Channel:
     def __init__(self, d, keys):
         self.d = d
         self.keys = keys
-        self.proposal = normalize_proposal(d.get("proposal", "dual-leaf"))
+        self.proposal = check_proposal(d.get("proposal", "dual-leaf"))  # no field: an old Dual-Leaf channel
         self.truc = bool(d.get("truc", False))
-        self.is_hc_secp = self.proposal in ("hashcover-hybrid", "hashcover-musig2")
-        self.is_musig2 = self.proposal == "hashcover-musig2"
+        self.is_hc_secp = self.proposal in ("hashstone-hybrid", "hashstone-musig2")
+        self.is_musig2 = self.proposal == "hashstone-musig2"
         self.scripts = {
             "dual-leaf": scripts,
             "dual-leaf-0x03": scripts,
             "dual-leaf-0x07": scripts,
-            "hashcover": scripts_hashcover,
-            "hashcover-hybrid": scripts_hashcover_hybrid,
-            "hashcover-musig2": scripts_hashcover_musig2,
+            "hashstone": scripts_hashstone,
+            "hashstone-hybrid": scripts_hashstone_hybrid,
+            "hashstone-musig2": scripts_hashstone_musig2,
         }[self.proposal]
         self.me = "opener" if d["is_opener"] else "accepter"
         self.them = other(self.me)
@@ -169,13 +190,13 @@ class Channel:
         - dual-leaf: 661 B (SHRINCS + SIGHASH_ALL)
         - dual-leaf-0x03: 793 B (P-521 || SHRINCS + SIGHASH_ALL)
         - dual-leaf-0x07: 857 B (secp256k1 || P-521 || SHRINCS + SIGHASH_ALL)
-        - hashcover: 660 B (SHRINCS, SIGHASH_DEFAULT)
-        - hashcover-hybrid / hashcover-musig2 (1-of-1): 724 B packed as secp_64 || shrincs."""
+        - hashstone: 660 B (SHRINCS, SIGHASH_DEFAULT)
+        - hashstone-hybrid / hashstone-musig2 (1-of-1): 724 B packed as secp_64 || shrincs."""
         if self.is_hc_secp:
             assert msg_secp is not None
-            return self.keys.secp[role].sign(msg_secp) + self.keys.shrincs[role].sign(msg, ctx=HASHCOVER_CTX, stateless=stateless)
-        if self.proposal == "hashcover":
-            return self.keys.shrincs[role].sign(msg, ctx=HASHCOVER_CTX, stateless=stateless)
+            return self.keys.secp[role].sign(msg_secp) + self.keys.shrincs[role].sign(msg, ctx=HASHSTONE_CTX, stateless=stateless)
+        if self.proposal == "hashstone":
+            return self.keys.shrincs[role].sign(msg, ctx=HASHSTONE_CTX, stateless=stateless)
         if self.proposal == "dual-leaf-0x03":
             p521_sig = self.keys.p521_pqc[role].sign(msg)
             sh_sig = self.keys.shrincs[role].sign(msg + p521_sig, stateless=stateless)
@@ -188,12 +209,12 @@ class Channel:
         return self.keys.shrincs[role].sign(msg, stateless=stateless) + bytes([SIGHASH_ALL])
 
     def verify_remote_pqc(self, role, msg, sig, msg_secp=None):
-        if self.proposal == "hashcover-hybrid":
+        if self.proposal == "hashstone-hybrid":
             assert msg_secp is not None
-            return verify_hashcover_hybrid(self.pub("remote", role), self.pub("remote", f"{role}_secp"),
+            return verify_hashstone_hybrid(self.pub("remote", role), self.pub("remote", f"{role}_secp"),
                                            msg, msg_secp, sig)
-        if self.proposal == "hashcover":
-            return verify_hashcover(self.pub("remote", role), msg, sig)
+        if self.proposal == "hashstone":
+            return verify_hashstone(self.pub("remote", role), msg, sig)
         if self.proposal == "dual-leaf-0x03":
             return verify_dual_leaf_0x03(self.pub("remote", role), msg, sig)
         if self.proposal == "dual-leaf-0x07":
@@ -208,11 +229,11 @@ class Channel:
 
     def sig_stack_2(self, sig1, sig2):
         """Witness stack items for a 2-of-2 spend where sig1 is key 1 and sig2 is key 2."""
-        if self.proposal == "hashcover-hybrid":
+        if self.proposal == "hashstone-hybrid":
             return [sig2[SECP_SIG_SIZE:], sig1[SECP_SIG_SIZE:], sig2[:SECP_SIG_SIZE], sig1[:SECP_SIG_SIZE]]
         return [sig2, sig1]
 
-    # ---- MuSig2 helpers (hashcover-musig2) ----
+    # ---- MuSig2 helpers (hashstone-musig2) ----
     def musig2_ctx(self, role, holder=None):
         """BIP 327 KeyAgg (agg_xonly, ctx) matching the exact key order in the 2-of-2 script."""
         if role == "funding":
@@ -236,7 +257,7 @@ class Channel:
         our_sn, our_pn = self.musig2_gen_nonce(role, holder)
         an = musig2.nonce_agg([our_pn, peer_pubnonce])
         psig = musig2.sign(our_sn, self.keys.secp[role].seckey, an, ctx, msg_secp)
-        sh_sig = self.keys.shrincs[role].sign(msg_sh, ctx=HASHCOVER_CTX)
+        sh_sig = self.keys.shrincs[role].sign(msg_sh, ctx=HASHSTONE_CTX)
         return our_pn + psig + sh_sig
 
     def _musig2_verify_from_peer(self, role, holder, our_pubnonce, packed, msg_sh, msg_secp):
@@ -248,7 +269,7 @@ class Channel:
         _, ctx = self.musig2_ctx(role, holder)
         an = musig2.nonce_agg([peer_pn, our_pubnonce])
         return (musig2.partial_sig_verify(peer_psig, peer_pn, self.pub("remote", f"{role}_secp"), an, ctx, msg_secp)
-                and verify_hashcover(self.pub("remote", role), msg_sh, sh_sig))
+                and verify_hashstone(self.pub("remote", role), msg_sh, sh_sig))
 
     def _musig2_complete(self, role, holder, our_secnonce, packed_peer, msg_sh, msg_secp, *, stateless=False):
         """Combine peer's packed signature with our secnonce + SHRINCS sig -> (musig2_sig_64, our_sh, peer_sh)."""
@@ -262,7 +283,7 @@ class Channel:
         an = musig2.nonce_agg([peer_pn, our_pn])
         our_psig = musig2.sign(our_secnonce, self.keys.secp[role].seckey, an, ctx, msg_secp)
         agg_sig = musig2.partial_sig_agg([peer_psig, our_psig], an, ctx, msg_secp)
-        our_sh = self.keys.shrincs[role].sign(msg_sh, ctx=HASHCOVER_CTX, stateless=stateless)
+        our_sh = self.keys.shrincs[role].sign(msg_sh, ctx=HASHSTONE_CTX, stateless=stateless)
         return agg_sig, our_sh, peer_sh
 
     # ---- keys ----
@@ -281,7 +302,7 @@ class Channel:
         if self.is_hc_secp:
             return self.scripts.funding_tree(self.pub("local", "funding"), self.pub("remote", "funding"),
                                              self.pub("local", "funding_secp"), self.pub("remote", "funding_secp"))
-        if self.proposal == "hashcover":
+        if self.proposal == "hashstone":
             return self.scripts.funding_tree(self.pub("local", "funding"), self.pub("remote", "funding"))
         return self.scripts.funding_tree(self.pub("local", "funding"), self.pub("remote", "funding"),
                                          self.pub("local", "funding_ecc"), self.pub("remote", "funding_ecc"))
@@ -345,7 +366,7 @@ class Channel:
     def remote_tree(self, cp_side):
         if self.is_hc_secp:
             return self.scripts.to_remote_tree(self.pub(cp_side, "payment"), self.pub(cp_side, "payment_secp"))
-        if self.proposal == "hashcover":
+        if self.proposal == "hashstone":
             return self.scripts.to_remote_tree(self.pub(cp_side, "payment"))
         return self.scripts.to_remote_tree(self.pub(cp_side, "payment"), self.pub(cp_side, "payment_ecc"))
 
@@ -562,7 +583,7 @@ class Channel:
                 ms = sighash_secp(tx, spent, 0, leaf)
                 _, ctx = self.musig2_ctx("funding")
                 psig = musig2.sign(musig2_secnonce, self.keys.secp["funding"].seckey, musig2_aggnonce, ctx, ms)
-                sh_sig = self.keys.shrincs["funding"].sign(m, ctx=HASHCOVER_CTX)
+                sh_sig = self.keys.shrincs["funding"].sign(m, ctx=HASHSTONE_CTX)
                 return psig + sh_sig
             ms = sighash_secp(tx, spent, 0, leaf) if self.is_hc_secp else None
             return self.sign_pqc("funding", m, ms)
@@ -579,7 +600,7 @@ class Channel:
                 psig, sh_sig = sig[:MUSIG2_PSIG_SIZE], sig[MUSIG2_PSIG_SIZE:]
                 return (musig2.partial_sig_verify(psig, peer_pubnonce, self.pub("remote", "funding_secp"),
                                                   musig2_aggnonce, ctx, ms)
-                        and verify_hashcover(self.pub("remote", "funding"), m, sh_sig))
+                        and verify_hashstone(self.pub("remote", "funding"), m, sh_sig))
             ms = sighash_secp(tx, spent, 0, leaf) if self.is_hc_secp else None
             return self.verify_remote_pqc("funding", m, sig, ms)
         return verify_ecc(self.pub("remote", "funding_ecc"), m, sig)

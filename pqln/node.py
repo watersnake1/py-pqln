@@ -19,7 +19,7 @@ import traceback
 from . import channel as chanmod
 from . import musig2
 from .chain import BitcoinRPC, RPCError
-from .channel import DUST_LIMIT, PROPOSALS, Channel, build_sweep, other
+from .channel import DUST_LIMIT, PROPOSALS, RETIRED_PROPOSALS, Channel, build_sweep, other
 from .fw import (
     KEY_TYPE_HYBRID,
     KEY_TYPE_HYBRID_SECP256K1,
@@ -207,17 +207,17 @@ class ChannelRuntime:
             log.info("channel %s is NORMAL", self.d["channel_id"][:8])
 
     # ---------------------------------------------------------------- opening
-    def check_keys(self, keys, proposal="dual-leaf"):
-        if proposal in ("hashcover", "hashcover-hybrid", "hashcover-musig2"):
-            secp_len = 33 if proposal == "hashcover-musig2" else 32
+    def check_keys(self, keys, proposal="hashstone"):
+        if proposal in ("hashstone", "hashstone-hybrid", "hashstone-musig2"):
+            secp_len = 33 if proposal == "hashstone-musig2" else 32
             for role in ("funding", "htlc", "delayed", "payment", "revocation"):
                 k = bytes.fromhex(keys[role])
                 if len(k) != 48:
-                    raise ProtocolError(f"bad Hashcover SHRINCS {role} key")
-                if proposal in ("hashcover-hybrid", "hashcover-musig2"):
+                    raise ProtocolError(f"bad Hashstone SHRINCS {role} key")
+                if proposal in ("hashstone-hybrid", "hashstone-musig2"):
                     sk = bytes.fromhex(keys[f"{role}_secp"])
                     if len(sk) != secp_len:
-                        raise ProtocolError(f"bad Hashcover secp256k1 {role}_secp key")
+                        raise ProtocolError(f"bad Hashstone secp256k1 {role}_secp key")
             return
         expected = {
             "dual-leaf": (49, KEY_TYPE_SHRINCS),
@@ -232,16 +232,16 @@ class ChannelRuntime:
             if len(bytes.fromhex(keys[role])) != 66:
                 raise ProtocolError(f"bad P-521 {role} key")
 
-    def check_funding_keys(self, fkeys, proposal="dual-leaf"):
-        if proposal in ("hashcover", "hashcover-hybrid", "hashcover-musig2"):
-            secp_len = 33 if proposal == "hashcover-musig2" else 32
-            expected_names = {"funding"} if proposal == "hashcover" else {"funding", "funding_secp"}
+    def check_funding_keys(self, fkeys, proposal="hashstone"):
+        if proposal in ("hashstone", "hashstone-hybrid", "hashstone-musig2"):
+            secp_len = 33 if proposal == "hashstone-musig2" else 32
+            expected_names = {"funding"} if proposal == "hashstone" else {"funding", "funding_secp"}
             if set(fkeys) != expected_names:
                 raise ProtocolError(f"bad funding key set for {proposal}: {sorted(fkeys)}")
             if len(bytes.fromhex(fkeys["funding"])) != 48:
-                raise ProtocolError("bad Hashcover SHRINCS funding key")
+                raise ProtocolError("bad Hashstone SHRINCS funding key")
             if "funding_secp" in expected_names and len(bytes.fromhex(fkeys["funding_secp"])) != secp_len:
-                raise ProtocolError("bad Hashcover secp256k1 funding_secp key")
+                raise ProtocolError("bad Hashstone secp256k1 funding_secp key")
             return
         expected = {
             "dual-leaf": (49, KEY_TYPE_SHRINCS),
@@ -1326,6 +1326,10 @@ class Node:
             if name.endswith(".json"):
                 with open(os.path.join(self.datadir, "channels", name)) as f:
                     d = json.load(f)
+                if d.get("proposal", "dual-leaf") in RETIRED_PROPOSALS:
+                    log.warning(f"skipping channel {name}: proposal {d.get('proposal', 'dual-leaf')!r} of SHRINCSnet's "
+                        "retired chain (move it out of channels/ to silence this)")
+                    continue
                 self.channels[d["channel_id"]] = ChannelRuntime(self, d)
 
     def save_invoices(self):
@@ -1653,8 +1657,9 @@ def main():
     p.add_argument("--delay", type=int, default=6, help="to_self_delay we ask of the peer")
     p.add_argument("--min-depth", type=int, default=1)
     p.add_argument("--poll", type=float, default=1.0)
-    p.add_argument("--proposal", default="dual-leaf", choices=list(PROPOSALS),
-                   help="P2MR proposal: dual-leaf, dual-leaf-0x03, dual-leaf-0x07, hashcover, hashcover-hybrid, hashcover-musig2")
+    p.add_argument("--proposal", default="hashstone", choices=list(PROPOSALS),
+                   help="P2MR channel scripts (Hashstone, leaf 0xc2): hashstone (SHRINCS), hashstone-hybrid "
+                        "(SHRINCS + secp256k1 per signer), hashstone-musig2 (SHRINCS + one MuSig2 secp256k1 signature)")
     p.add_argument("--truc", action="store_true",
                    help="use zero-fee TRUC (v3) commitments with a 0-sat P2A anchor, CPFP-bumped via submitpackage")
     p.add_argument("--pq-wallet", action="store_true",

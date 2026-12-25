@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """End-to-end regtest suite executing splice-in and splice-out across every pqln
-signature variation (all with --pq-wallet and per-splice funding key rotation):
+Hashstone signature variation (all with --pq-wallet and per-splice funding key rotation):
 
-  1. dual-leaf        (0xc2 0x01 SHRINCS, plus 0xc4 P-521 ECC cooperative splice-out)
-  2. dual-leaf-0x03   (0xc2 0x03 chained SHRINCS + P-521)
-  3. dual-leaf-0x07   (0xc2 0x07 chained SHRINCS + P-521 + secp256k1)
-  4. hashcover        (0xc0 bare 48 B SHRINCS, single-leaf ctrl=0xc1)
-  5. hashcover-hybrid (0xc0 secp256k1 + SHRINCS script hybrid)
-  6. hashcover-musig2 (0xc0 BIP 327 MuSig2 + SHRINCS hybrid)
-  7. hashcover-truc   (0xc0 SHRINCS + zero-fee TRUC v3 P2A commitments, ending with
+  1. hashstone        (0xc2 bare 48 B SHRINCS, single-leaf ctrl=0xc3)
+  2. hashstone-hybrid (0xc2 secp256k1 + SHRINCS script hybrid)
+  3. hashstone-musig2 (0xc2 BIP 327 MuSig2 + SHRINCS hybrid)
+  4. hashstone-truc   (0xc2 SHRINCS + zero-fee TRUC v3 P2A commitments, ending with
                        a stateless 5,777 B force close + v3 CPFP on the spliced output)
+
+(The previous chain's Dual-Leaf variants are retired.)
 
 Usage: python3 tests/e2e_splice_regtest.py [--keep] [mode ...]"""
 import os
@@ -36,18 +35,18 @@ FUNDING_WIT_SPEC = {
     ("dual-leaf", "ecc"): ([133, 133], 33),
     ("dual-leaf-0x03", "pqc"): ([793, 793], 33),
     ("dual-leaf-0x07", "pqc"): ([857, 857], 33),
-    ("hashcover", "pqc"): ([660, 660], 1),
-    ("hashcover-hybrid", "pqc"): ([660, 660, 64, 64], 1),
-    ("hashcover-musig2", "pqc"): ([660, 660, 64], 1),
+    ("hashstone", "pqc"): ([660, 660], 1),
+    ("hashstone-hybrid", "pqc"): ([660, 660, 64, 64], 1),
+    ("hashstone-musig2", "pqc"): ([660, 660, 64], 1),
 }
 
 WALLET_WIT_SPEC = {
     "dual-leaf": ([661], 33),
     "dual-leaf-0x03": ([793], 33),
     "dual-leaf-0x07": ([857], 33),
-    "hashcover": ([660], 1),
-    "hashcover-hybrid": ([660, 64], 1),
-    "hashcover-musig2": ([660, 64], 1),
+    "hashstone": ([660], 1),
+    "hashstone-hybrid": ([660, 64], 1),
+    "hashstone-musig2": ([660, 64], 1),
 }
 
 
@@ -246,13 +245,10 @@ def main():
     keep = "--keep" in sys.argv
     selected = [a for a in sys.argv[1:] if not a.startswith("-")]
     specs = {
-        "dual-leaf": ("dual-leaf", False, {"alice": (31135, 31136), "bob": (31145, 31146)}),
-        "dual-leaf-0x03": ("dual-leaf-0x03", False, {"alice": (31235, 31236), "bob": (31245, 31246)}),
-        "dual-leaf-0x07": ("dual-leaf-0x07", False, {"alice": (31335, 31336), "bob": (31345, 31346)}),
-        "hashcover": ("hashcover", False, {"alice": (31435, 31436), "bob": (31445, 31446)}),
-        "hashcover-hybrid": ("hashcover-hybrid", False, {"alice": (31535, 31536), "bob": (31545, 31546)}),
-        "hashcover-musig2": ("hashcover-musig2", False, {"alice": (31635, 31636), "bob": (31645, 31646)}),
-        "hashcover-truc": ("hashcover", True, {"alice": (31735, 31736), "bob": (31745, 31746)}),
+        "hashstone": ("hashstone", False, {"alice": (31435, 31436), "bob": (31445, 31446)}),
+        "hashstone-hybrid": ("hashstone-hybrid", False, {"alice": (31535, 31536), "bob": (31545, 31546)}),
+        "hashstone-musig2": ("hashstone-musig2", False, {"alice": (31635, 31636), "bob": (31645, 31646)}),
+        "hashstone-truc": ("hashstone", True, {"alice": (31735, 31736), "bob": (31745, 31746)}),
     }
     if not selected:
         selected = list(specs)
@@ -263,7 +259,7 @@ def main():
     os.makedirs(bdir)
     with open(os.path.join(bdir, "bitcoin.conf"), "w") as f:
         f.write(f"regtest=1\ntxindex=1\nfallbackfee=0.0001\n[regtest]\n"
-                f"testactivationheight=p2mr@1\ntestactivationheight=hashcover@1\n"
+                f"testactivationheight=hashstone@1\n"
                 f"rpcport={RPCPORT}\nport={P2PPORT}\nlisten=0\n")
     bitcoind = subprocess.Popen([os.path.join(BIN, "bitcoind"), f"-datadir={bdir}"], stdout=subprocess.DEVNULL)
     ok = False

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run all four advanced post-quantum channel suites LIVE on SHRINCSnet in parallel:
 
-  1. musig2       (--proposal hashcover-musig2 --pq-wallet):
+  1. musig2       (--proposal hashstone-musig2 --pq-wallet):
        coop close (520 vB), breach + penalty (569 vB),
        HTLC-success (503 vB) + sweep, HTLC-timeout (493 vB) + sweep
   2. dual-leaf-0x03 (--proposal dual-leaf-0x03 --pq-wallet):
@@ -36,10 +36,10 @@ FEERATE = 3
 DELAY = 2
 
 SUITES = {
-    "musig2": ("hashcover-musig2", False, {"alice": (39535, 39536), "bob": (39545, 39546)}, 4, 0),
+    "musig2": ("hashstone-musig2", False, {"alice": (39535, 39536), "bob": (39545, 39546)}, 4, 0),
     "dual-leaf-0x03": ("dual-leaf-0x03", False, {"alice": (39635, 39636), "bob": (39645, 39646)}, 2, 0),
     "dual-leaf-0x07": ("dual-leaf-0x07", False, {"alice": (39755, 39756), "bob": (39765, 39766)}, 2, 0),
-    "truc": ("hashcover", True, {"alice": (39855, 39856), "bob": (39865, 39866)}, 5, 2),
+    "truc": ("hashstone", True, {"alice": (39855, 39856), "bob": (39865, 39866)}, 5, 2),
 }
 
 

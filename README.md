@@ -1,22 +1,26 @@
 # py-pqln
 
 A prototype post-quantum Lightning channel using **SHRINCS** (stateful hash-based signatures) over
-**Pay-to-Merkle-Root** (P2MR, witness v2) outputs. It supports both post-quantum soft-fork
-proposals running side by side on [SHRINCSnet](https://shrincsnet.com) and on local regtest:
+**Pay-to-Merkle-Root** (P2MR, witness v2) outputs, on [SHRINCSnet](https://shrincsnet.com) and on
+local regtest.
 
-- **Dual-Leaf P2MR** (`--proposal dual-leaf`, `dual-leaf-0x03`, `dual-leaf-0x07`; active from height 1 on SHRINCSnet):
-  P2MR leaf versions `0xc2` (typed keys: `0x01` SHRINCS, `0x03` SHRINCS+P-521, `0x07`
-  SHRINCS+P-521+secp256k1) and `0xc4` (ECC P-521, disabled by the Tripwire), scripts in
-  [pqln/scripts.py](pqln/scripts.py).
-- **Hashcover** (`--proposal hashcover`; active from height 1850 on SHRINCSnet):
-  P2MR leaf version `0xc0` (BIP 342 tapscript with `OP_CHECKSHRINCS` / `OP_CHECKSHRINCSVERIFY`,
-  bare 48-byte keys, `SIGHASH_DEFAULT`, single-leaf control blocks `0xc1`), scripts in
-  [pqln/scripts_hashcover.py](pqln/scripts_hashcover.py).
-- **Hashcover SHRINCS + secp256k1 hybrids** (`--proposal hashcover-hybrid`, `hashcover-musig2`):
-  Same `0xc0` single-leaf trees requiring both BIP 340 secp256k1 (`OP_CHECKSIGVERIFY`) and
-  SHRINCS (`OP_CHECKSHRINCS*`) on every spend, with optional BIP 327 MuSig2 aggregation on
-  2-of-2 spends ([pqln/scripts_hashcover_hybrid.py](pqln/scripts_hashcover_hybrid.py),
-  [pqln/scripts_hashcover_musig2.py](pqln/scripts_hashcover_musig2.py),
+> **SHRINCSnet relaunched on 2026-12-23 to run [Hashstone](https://hashstone.org/)** (BIP 360 P2MR +
+> bip-tapscript-c2): leaf version `0xc2` is BIP 342 tapscript whose `OP_CHECKSIG*` take 32-byte
+> secp256k1, 48-byte SHRINCS (key_version `0x03`, context `bitcoin/tapscript`) or 66-byte P-521 keys.
+> The previous chain's Dual-Leaf P2MR (`0xc2` typed keys + `0xc4`) and Hashcover (`0xc0`
+> `OP_CHECKSHRINCS*`) rules are gone. This fork runs on Hashstone: the Hashcover scripts moved to
+> `0xc2` leaves and `OP_CHECKSIG*`, and the old proposals are refused (a `0xc4` leaf is now an
+> undefined leaf version, spendable by anyone who knows it). P2MR helpers are in
+> [pqln/p2mr.py](pqln/p2mr.py), since the node's test framework no longer has them.
+
+- **Hashstone** (`--proposal hashstone`, the default): P2MR leaf version `0xc2`, bare 48-byte SHRINCS
+  keys with `OP_CHECKSIG` / `OP_CHECKSIGVERIFY`, `SIGHASH_DEFAULT`, single-leaf control blocks `0xc3`,
+  scripts in [pqln/scripts_hashstone.py](pqln/scripts_hashstone.py).
+- **Hashstone SHRINCS + secp256k1 hybrids** (`--proposal hashstone-hybrid`, `hashstone-musig2`):
+  Same `0xc2` single-leaf trees requiring both a BIP 340 secp256k1 signature (32-byte key) and a
+  SHRINCS signature (48-byte key) on every spend, with optional BIP 327 MuSig2 aggregation on
+  2-of-2 spends ([pqln/scripts_hashstone_hybrid.py](pqln/scripts_hashstone_hybrid.py),
+  [pqln/scripts_hashstone_musig2.py](pqln/scripts_hashstone_musig2.py),
   [pqln/musig2.py](pqln/musig2.py)).
 - **Zero-fee TRUC (v3) commitments with P2A anchors** (`--truc`, composable with any proposal):
   0-sat fee v3 commitments carrying a 0-sat Pay-to-Anchor (`51024e73`) output, CPFP-bumped via
@@ -30,10 +34,10 @@ funds.
 ## Requirements
 
 - [shrincsnet/bitcoin-dev](https://github.com/shrincsnet/bitcoin-dev) branch
-  `26-12-08-p2mr-shrincs-p521` (commit `52785a9` or later for Hashcover), built with the wallet.
-  Set `PQLN_BITCOIN_DEV` to the checkout (default `~/Repos/shrincsnet/bitcoin-dev`).
-- Python 3.11+ (standard library only; imports P2MR/SHRINCS/P-521 from `bitcoin-dev`'s functional
-  test framework).
+  `hashstone-pr7-signet` (commit `8067cc7`, the Hashstone node SHRINCSnet runs), built with the wallet,
+  or its prebuilt binaries. Set `PQLN_BITCOIN_DEV` to the checkout (default `~/Repos/shrincsnet/bitcoin-dev`).
+- Python 3.11+ (standard library only; imports the SHRINCS/P-521/secp256k1 signers and BIP 341
+  signature messages from `bitcoin-dev`'s functional test framework).
 
 ## Test
 
@@ -41,27 +45,27 @@ Each proposal has its own regtest end-to-end test script (~90-110 s each, runnin
 close, force close + sweeps, revoked commitment + penalty, and held HTLC + HTLC-success):
 
 ```sh
-# Dual-Leaf P2MR (0xc2 / 0xc4)
-python3 tests/e2e_regtest.py
-python3 tests/e2e_regtest.py --pq-wallet
+# Hashstone P2MR (0xc2 OP_CHECKSIG with 48-byte SHRINCS keys, single-leaf funding / to_remote / wallet)
+python3 tests/e2e_hashstone_regtest.py
+python3 tests/e2e_hashstone_regtest.py --pq-wallet
 
-# Hashcover P2MR (0xc0 OP_CHECKSHRINCS*, single-leaf funding / to_remote / wallet)
-python3 tests/e2e_hashcover_regtest.py
-python3 tests/e2e_hashcover_regtest.py --pq-wallet
+# Hashstone SHRINCS + secp256k1 script hybrid (0xc2, both sigs on every spend)
+python3 tests/e2e_hashstone_hybrid_regtest.py
+python3 tests/e2e_hashstone_hybrid_regtest.py --pq-wallet
 
-# Hashcover P2MR SHRINCS + secp256k1 script hybrid (0xc0, both sigs on every spend)
-python3 tests/e2e_hashcover_hybrid_regtest.py
-python3 tests/e2e_hashcover_hybrid_regtest.py --pq-wallet
-
-# Advanced suite: MuSig2+SHRINCS, Dual-Leaf 0x03/0x07, TRUC v3 + P2A stateless fallback, HTLC-timeout
+# Advanced suite: MuSig2+SHRINCS, TRUC v3 + P2A stateless fallback, HTLC-timeout
 python3 tests/e2e_advanced_regtest.py
 
-# Splice-in and splice-out across all 6 proposals + Dual-Leaf 0xc4 ECC + Hashcover TRUC v3
+# Splice-in and splice-out for hashstone, hashstone-hybrid, hashstone-musig2 and hashstone + TRUC v3
 python3 tests/e2e_splice_regtest.py
 
-# Reproduce exact vsize comparison tables across proposals and curves
-python3 tools/compare_proposals.py
+# The basic suite (default proposal) on a node without txindex
+PQLN_NO_TXINDEX=1 python3 tests/e2e_regtest.py --pq-wallet
 ```
+
+The results/ and docs/ pages and `tools/compare_proposals.py` describe the previous chain's
+proposals (Dual-Leaf, Hashcover) and their measured sizes; Hashstone's `hashstone*` sizes equal
+Hashcover's (same scripts, same signatures).
 
 With `--pq-wallet`, channels are funded from the node's P2MR wallet and all closes and sweeps pay
 back to P2MR, with zero secp256k1 signatures anywhere.
@@ -69,8 +73,8 @@ back to P2MR, with zero secp256k1 signatures anywhere.
 ## Run on SHRINCSnet
 
 ```sh
-python3 -m pqln.node --datadir ln/alice --network signet --proposal hashcover --pq-wallet \
-    --bitcoin-datadir <bitcoind datadir> --rpcport 38432 --wallet alice \
+python3 -m pqln.node --datadir ln/alice --network signet --proposal hashstone --pq-wallet \
+    --bitcoin-datadir <bitcoind datadir> --rpcport 38332 \
     --peer-port 39735 --control-port 39736 --feerate 3
 python3 -m pqln.cli --control 39736 connect 127.0.0.1 39745
 python3 -m pqln.cli --control 39736 open <peer node_id> 10000000
@@ -80,9 +84,10 @@ python3 -m pqln.cli --control 39736 splice <channel_id> 500000 pqc    # splice-i
 python3 -m pqln.cli --control 39736 close <channel_id> pqc   # or forceclose
 ```
 
-Use `--proposal` with `dual-leaf`, `dual-leaf-0x03`, `dual-leaf-0x07`, `hashcover`,
-`hashcover-hybrid`, or `hashcover-musig2`, and add `--truc` for zero-fee v3 commitments with P2A
-anchors.
+Use `--proposal` with `hashstone`, `hashstone-hybrid`, or `hashstone-musig2`, and add `--truc` for
+zero-fee v3 commitments with P2A anchors. The bitcoind RPC cookie of a custom signet is found in
+`<datadir>/signet_<magic>/` (SHRINCSnet: `signet_792cf696`). Channel files of the retired proposals
+are skipped at start.
 
 ## Pruned Nodes, No Wallet, Seed Over a Pipe
 

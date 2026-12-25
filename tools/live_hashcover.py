@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""On SHRINCSnet: open four Hashcover (0xc0 OP_CHECKSHRINCS*) channels from
+"""On SHRINCSnet: open four Hashcover (0xc0 OP_CHECKSIG*) channels from
 alice-hc's single-leaf 0xc0 P2MR wallet:
 
   1. 0.10 sBTC channel: pay both ways off-chain, leave open.

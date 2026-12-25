@@ -54,7 +54,7 @@ def main():
     bdir = os.path.join(tmp, "bitcoind")
     os.makedirs(bdir)
     with open(os.path.join(bdir, "bitcoin.conf"), "w") as f:
-        f.write(f"regtest=1\ntxindex={0 if os.environ.get('PQLN_NO_TXINDEX') else 1}\nfallbackfee=0.0001\n[regtest]\ntestactivationheight=p2mr@1\n"
+        f.write(f"regtest=1\ntxindex={0 if os.environ.get('PQLN_NO_TXINDEX') else 1}\nfallbackfee=0.0001\n[regtest]\ntestactivationheight=hashstone@1\n"
                 f"rpcport={RPCPORT}\nport={P2PPORT}\nlisten=0\n")
     procs = []
     bitcoind = subprocess.Popen([os.path.join(BIN, "bitcoind"), f"-datadir={bdir}"], stdout=subprocess.DEVNULL)
@@ -139,7 +139,7 @@ def main():
                 assert prev["type"] == "witness_v2_p2mr", (txid, prev["type"])
                 wit = [bytes.fromhex(w) for w in i["txinwitness"]]
                 assert wit[-1][0] & 0xfe == 0xc2, (txid, "not a PQC leaf")
-                assert any(len(w) == 661 for w in wit), (txid, [len(w) for w in wit])
+                assert any(len(w) == 660 for w in wit), (txid, [len(w) for w in wit])
             if pq:
                 for o in t["vout"]:
                     assert o["scriptPubKey"]["type"] == "witness_v2_p2mr", (txid, o["scriptPubKey"]["type"])
@@ -160,7 +160,7 @@ def main():
         mine(1)
         wait_for(lambda: confirmed(res["closing_txid"]), "closing confirmed")
         wit = tx_of(res["closing_txid"])["vin"][0]["txinwitness"]
-        assert [len(w) // 2 for w in wit[:2]] == [661, 661], [len(w) // 2 for w in wit]
+        assert [len(w) // 2 for w in wit[:2]] == [660, 660], [len(w) // 2 for w in wit]
         outs = sorted(round(o["value"] * 1e8) for o in tx_of(res["closing_txid"])["vout"])
         print(f"  closed in {res['closing_txid']} ({res['vsize']} vB), outputs {outs}")
         check_pq(res["closing_txid"])

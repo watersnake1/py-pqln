@@ -1,7 +1,7 @@
 """Minimal BIP 327 MuSig2 implementation over test_framework.crypto.secp256k1.
 
-Used by `--proposal hashcover-musig2` to aggregate the 2-of-2 secp256k1 side of
-Hashcover hybrid funding and HTLC leaves into a single 32-byte x-only public key
+Used by `--proposal hashstone-musig2` to aggregate the 2-of-2 secp256k1 side of
+Hashstone hybrid funding and HTLC leaves into a single 32-byte x-only public key
 and a single 64-byte BIP 340 Schnorr signature."""
 import hashlib
 import secrets

@@ -1,9 +1,9 @@
 """A one-address P2MR wallet, so channels can be funded and CPFP-bumped with P2MR coins.
 
 - Dual-Leaf P2MR (0x01 / 0x03 / 0x07): 2-leaf P2MR tree (0xc2 PQC leaf + 0xc4 P-521 leaf).
-- Hashcover: single-leaf 0xc0 P2MR tree: `<SHRINCS_48> OP_CHECKSHRINCS` (ctrl = 0xc1).
-- Hashcover hybrid / MuSig2: single-leaf 0xc0 P2MR tree:
-  `<secp_32> OP_CHECKSIGVERIFY <SHRINCS_48> OP_CHECKSHRINCS` (ctrl = 0xc1).
+- Hashstone: single-leaf 0xc2 P2MR tree: `<SHRINCS_48> OP_CHECKSIG` (ctrl = 0xc3).
+- Hashstone hybrid / MuSig2: single-leaf 0xc2 P2MR tree:
+  `<secp_32> OP_CHECKSIGVERIFY <SHRINCS_48> OP_CHECKSIG` (ctrl = 0xc3).
 
 Coins are found with bitcoind's `scantxoutset`, so only confirmed coins count.
 Inputs are signed through the SHRINCS leaf with a counter-persisted key."""
@@ -12,15 +12,15 @@ import math
 import os
 import time
 
-from . import scripts, scripts_hashcover, scripts_hashcover_hybrid
+from . import scripts, scripts_hashstone, scripts_hashstone_hybrid
 from .chain import RPCError
-from .channel import DUST_LIMIT, dummy_sig_stack, normalize_proposal, set_witness, sighash, sighash_secp, vsize_with
+from .channel import DUST_LIMIT, check_proposal, dummy_sig_stack, set_witness, sighash, sighash_secp, vsize_with
 from .fw import (
     KEY_TYPE_HYBRID,
     KEY_TYPE_HYBRID_SECP256K1,
     LEAF_VERSION_ECC,
     LEAF_VERSION_PQC,
-    LEAF_VERSION_TAPSCRIPT,
+    LEAF_VERSION_TAPSCRIPT_C2,
     PAY_TO_ANCHOR,
     COutPoint,
     CScript,
@@ -28,22 +28,21 @@ from .fw import (
     CTxIn,
     CTxInWitness,
     CTxOut,
-    OP_CHECKSHRINCS,
     OP_CHECKSIG,
     OP_CHECKSIGVERIFY,
     SIGHASH_ALL,
 )
-from .keys import HASHCOVER_CTX, P521Key, Secp256k1Key, ShrincsSigner
+from .keys import HASHSTONE_CTX, P521Key, Secp256k1Key, ShrincsSigner
 
 SEQUENCE_RBF = 0xfffffffd
 TRUC_CHILD_MAX_VSIZE = 1000
 
 
 class PqWallet:
-    def __init__(self, node_seed, keydir, rpc, proposal="dual-leaf"):
+    def __init__(self, node_seed, keydir, rpc, proposal="hashstone"):
         os.makedirs(keydir, exist_ok=True)
         self.rpc = rpc
-        proposal = normalize_proposal(proposal)
+        proposal = check_proposal(proposal)
         self.proposal = proposal
         state_name = "wallet-shrincs.json" if proposal == "dual-leaf" else f"wallet-shrincs-{proposal}.json"
         seed_tag = b"pqln/wallet/shrincs" if proposal == "dual-leaf" else f"pqln/wallet/shrincs/{proposal}".encode()
@@ -51,16 +50,16 @@ class PqWallet:
                                      hashlib.sha384(node_seed + seed_tag).digest())
         self.secp = None
         self.p521_pqc = None
-        if proposal in ("hashcover-hybrid", "hashcover-musig2"):
+        if proposal in ("hashstone-hybrid", "hashstone-musig2"):
             self.p521 = None
             self.secp = Secp256k1Key(hashlib.sha256(node_seed + f"pqln/wallet/secp256k1/{proposal}".encode()).digest())
-            self.tree = scripts_hashcover_hybrid.tree([
-                ("pqc", CScript([self.secp.pubkey, OP_CHECKSIGVERIFY, self.shrincs.pubkey, OP_CHECKSHRINCS]), LEAF_VERSION_TAPSCRIPT),
+            self.tree = scripts_hashstone_hybrid.tree([
+                ("pqc", CScript([self.secp.pubkey, OP_CHECKSIGVERIFY, self.shrincs.pubkey, OP_CHECKSIG]), LEAF_VERSION_TAPSCRIPT_C2),
             ])
-        elif proposal == "hashcover":
+        elif proposal == "hashstone":
             self.p521 = None
-            self.tree = scripts_hashcover.tree([
-                ("pqc", CScript([self.shrincs.pubkey, OP_CHECKSHRINCS]), LEAF_VERSION_TAPSCRIPT),
+            self.tree = scripts_hashstone.tree([
+                ("pqc", CScript([self.shrincs.pubkey, OP_CHECKSIG]), LEAF_VERSION_TAPSCRIPT_C2),
             ])
         elif proposal == "dual-leaf-0x03":
             self.p521 = P521Key(hashlib.sha256(node_seed + b"pqln/wallet/p521/dual-leaf-0x03").digest())
@@ -108,11 +107,11 @@ class PqWallet:
 
     def _sign_input(self, tx, spent, i, leaf):
         m = sighash(tx, spent, i, leaf, proposal=self.proposal)
-        if self.proposal in ("hashcover-hybrid", "hashcover-musig2"):
+        if self.proposal in ("hashstone-hybrid", "hashstone-musig2"):
             ms = sighash_secp(tx, spent, i, leaf)
-            return [self.shrincs.sign(m, ctx=HASHCOVER_CTX), self.secp.sign(ms)]
-        if self.proposal == "hashcover":
-            return [self.shrincs.sign(m, ctx=HASHCOVER_CTX)]
+            return [self.shrincs.sign(m, ctx=HASHSTONE_CTX), self.secp.sign(ms)]
+        if self.proposal == "hashstone":
+            return [self.shrincs.sign(m, ctx=HASHSTONE_CTX)]
         if self.proposal == "dual-leaf-0x03":
             p521_sig = self.p521_pqc.sign(m)
             return [p521_sig + self.shrincs.sign(m + p521_sig) + bytes([SIGHASH_ALL])]

@@ -31,11 +31,11 @@ SHRINCS_STATELESS_SIG_SIZE = 5777
 PQC_SIG_SIZE = SHRINCS_SIG_SIZE + 1
 PQC_HYBRID_03_SIG_SIZE = 132 + SHRINCS_SIG_SIZE + 1
 PQC_HYBRID_07_SIG_SIZE = 64 + 132 + SHRINCS_SIG_SIZE + 1
-# A signature as pushed in a Hashcover (0xc0) leaf: bare SHRINCS signature (SIGHASH_DEFAULT).
-HASHCOVER_SIG_SIZE = SHRINCS_SIG_SIZE
-HASHCOVER_CTX = b"bitcoin/tapscript"
-HASHCOVER_KEY_VERSION = 0x03
-# BIP 340 Schnorr signature (SIGHASH_DEFAULT) for Hashcover secp256k1 script hybrids.
+# A signature as pushed in a Hashstone (0xc2) leaf: bare SHRINCS signature (SIGHASH_DEFAULT).
+HASHSTONE_SIG_SIZE = SHRINCS_SIG_SIZE
+HASHSTONE_CTX = b"bitcoin/tapscript"
+HASHSTONE_KEY_VERSION = 0x03
+# BIP 340 Schnorr signature (SIGHASH_DEFAULT) for Hashstone secp256k1 script hybrids.
 SECP_SIG_SIZE = 64
 # A P-521 signature with an explicit hash type, in the Dual-Leaf P2MR ECC (0xc4) leaf version.
 ECC_SIG_SIZE = 133
@@ -152,7 +152,7 @@ def verify_dual_leaf_0x03(pqc_pubkey, msg, sig_with_ht):
         return False
     shrincs_pk, p521_pk = pqc_pubkey[1:49], pqc_pubkey[49:115]
     p521_sig, shrincs_sig = sig_with_ht[:132], sig_with_ht[132:-1]
-    return (p521.verify_schnorr(p521_pk, p521_sig, msg)
+    return (p521.verify(msg, p521_pk, p521_sig)
             and shrincs.shrincs_verify(msg + p521_sig, shrincs_sig, b"", shrincs_pk))
 
 
@@ -163,15 +163,15 @@ def verify_dual_leaf_0x07(pqc_pubkey, msg, sig_with_ht):
     shrincs_pk, p521_pk, secp_pk = pqc_pubkey[1:49], pqc_pubkey[49:115], pqc_pubkey[115:147]
     secp_sig, p521_sig, shrincs_sig = sig_with_ht[:64], sig_with_ht[64:196], sig_with_ht[196:-1]
     return (verify_schnorr(secp_pk, secp_sig, msg)
-            and p521.verify_schnorr(p521_pk, p521_sig, msg + secp_sig)
+            and p521.verify(msg + secp_sig, p521_pk, p521_sig)
             and shrincs.shrincs_verify(msg + secp_sig + p521_sig, shrincs_sig, b"", shrincs_pk))
 
 
-def verify_hashcover(pubkey, msg, sig):
-    """Check a SIGHASH_DEFAULT signature, as pushed, for a bare 48-byte Hashcover SHRINCS key."""
-    if len(pubkey) != 48 or len(sig) not in (HASHCOVER_SIG_SIZE, SHRINCS_STATELESS_SIG_SIZE):
+def verify_hashstone(pubkey, msg, sig):
+    """Check a SIGHASH_DEFAULT signature, as pushed, for a bare 48-byte Hashstone SHRINCS key."""
+    if len(pubkey) != 48 or len(sig) not in (HASHSTONE_SIG_SIZE, SHRINCS_STATELESS_SIG_SIZE):
         return False
-    return shrincs.shrincs_verify(msg, sig, HASHCOVER_CTX, pubkey)
+    return shrincs.shrincs_verify(msg, sig, HASHSTONE_CTX, pubkey)
 
 
 class Secp256k1Key:
@@ -191,26 +191,37 @@ def verify_secp(pubkey, msg, sig):
     return verify_schnorr(pubkey, sig, msg)
 
 
-def verify_hashcover_hybrid(shrincs_pub, secp_pub, msg_shrincs, msg_secp, packed_sig):
-    """Check a packed Hashcover hybrid signature: secp_sig (64 B) || shrincs_sig."""
+def verify_hashstone_hybrid(shrincs_pub, secp_pub, msg_shrincs, msg_secp, packed_sig):
+    """Check a packed Hashstone hybrid signature: secp_sig (64 B) || shrincs_sig."""
     if len(packed_sig) < SECP_SIG_SIZE + 2:
         return False
     return (verify_secp(secp_pub, msg_secp, packed_sig[:SECP_SIG_SIZE])
-            and verify_hashcover(shrincs_pub, msg_shrincs, packed_sig[SECP_SIG_SIZE:]))
+            and verify_hashstone(shrincs_pub, msg_shrincs, packed_sig[SECP_SIG_SIZE:]))
 
 
 class P521Key:
+    """A P-521 Schnorr key (bip-p521-schnorr, packed66 public key). Only the retired Dual-Leaf proposals
+    used these, so the public key is computed on first use (a pure-Python P-521 multiplication is slow)."""
+
     def __init__(self, seed):
-        self.seckey, self.pubkey = p521.generate_key(seed)
+        d = int.from_bytes(hashlib.sha512(b"pqln/p521-seckey" + seed).digest(), "big") % (p521.N - 1) + 1
+        self.seckey = d.to_bytes(p521.SIZE, "big")
+        self._pubkey = None
+
+    @property
+    def pubkey(self):
+        if self._pubkey is None:
+            self._pubkey = p521.pubkey_gen(self.seckey)
+        return self._pubkey
 
     def sign(self, msg):
-        return p521.sign_schnorr(self.seckey, msg)
+        return p521.sign(msg, self.seckey, os.urandom(32))
 
 
 def verify_ecc(pubkey, msg, sig_with_ht):
     if len(sig_with_ht) != ECC_SIG_SIZE:
         return False
-    return p521.verify_schnorr(pubkey, sig_with_ht[:-1], msg)
+    return p521.verify(msg, pubkey, sig_with_ht[:-1])
 
 
 class ChannelKeys:
@@ -279,7 +290,7 @@ class ChannelKeys:
         base._gen_cache[gen] = view
         return view
 
-    def funding_public(self, proposal="dual-leaf"):
+    def funding_public(self, proposal="hashstone"):
         """Only the funding-role public keys for this generation and proposal."""
         pub = self.public(proposal)
         return {k: v for k, v in pub.items() if k.startswith("funding")}
@@ -291,14 +302,14 @@ class ChannelKeys:
     def revocation_hash(self, n):
         return hashlib.sha256(self.per_commitment_secret(n)).digest()
 
-    def public(self, proposal="dual-leaf"):
-        if proposal == "hashcover":
+    def public(self, proposal="hashstone"):
+        if proposal == "hashstone":
             return {role: s.pubkey.hex() for role, s in self.shrincs.items()}
-        if proposal == "hashcover-hybrid":
+        if proposal == "hashstone-hybrid":
             pub = {role: s.pubkey.hex() for role, s in self.shrincs.items()}
             pub.update({f"{role}_secp": k.pubkey.hex() for role, k in self.secp.items()})
             return pub
-        if proposal == "hashcover-musig2":
+        if proposal == "hashstone-musig2":
             pub = {role: s.pubkey.hex() for role, s in self.shrincs.items()}
             pub.update({f"{role}_secp": k.compressed.hex() for role, k in self.secp.items()})
             return pub
